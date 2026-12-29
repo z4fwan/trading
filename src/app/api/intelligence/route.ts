@@ -1,4 +1,4 @@
-import { getEngineState } from '@/lib/engineState';
+import { getEffectiveEngineState } from '@/lib/engineState';
 import { ensureBackgroundEngine } from '@/lib/ensureEngine';
 import { isLLMConfigured, getLLMCacheStats } from '@/lib/llmIntegration';
 import { eliteHandlesCovered, eliteHandlesMissing, ELITE_OFFICIAL_FEEDS } from '@/lib/eliteOfficialFeeds';
@@ -10,15 +10,17 @@ export const runtime = 'nodejs';
 
 export async function GET() {
   ensureBackgroundEngine();
-  const engine = getEngineState();
+  const { engine, cycleRates: rates } = getEffectiveEngineState();
   const now = Date.now();
 
   return Response.json({
     timestamp: now,
     engine: {
       running: engine.running,
-      quotesPerMin: engine.cycleCounters.quotes,
-      newsPerHour: Math.round(engine.cycleCounters.news * (3600 / 90)),
+      quotesPerMin: rates.quotesPerMin,
+      newsPerHour: rates.newsPerHour,
+      totalQuoteCycles: engine.cycleCounters.quotes,
+      totalNewsCycles: engine.cycleCounters.news,
       mlCycles: engine.cycleCounters.ml,
       aiLearningCycles: engine.cycleCounters.ai,
       modelsTrained: engine.modelsTrained,

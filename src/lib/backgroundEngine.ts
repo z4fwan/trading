@@ -1,4 +1,4 @@
-import { fetchQuotesFromYahoo, getLivePrice } from './quoteFetcher';
+import { fetchQuotesFromYahoo, getLivePrice, getAllCachedQuotes } from './quoteFetcher';
 import { isRenderBandwidthSaver } from './renderBandwidth';
 import { runAlphaDiscoveryCycle } from './alphaSourceDiscovery';
 import { getServiceClient } from './supabase';
@@ -15,7 +15,7 @@ import { computeModelParams, predictWithModel, type MLModel } from './mlEngine';
 import { runAdaptiveLearning } from './ai/knowledgeBase';
 import YahooFinance from 'yahoo-finance2';
 import { fetchDailyHistory as fetchDailyChartHistory } from './yahooChartClient';
-import { markEngineRunning, markEngineStopped, markQuote, markMLCycle, markHistoryCount, markNewsCycle, markAILearning, markMacroShock, markMemoryMB, markError, markActiveFetches, markSelfAwareness, markLLMConfigured, markLLMAnalysis, markStrategyExplore, getEngineState, markIntradayCalls } from './engineState';
+import { markEngineRunning, markEngineStopped, markQuote, markMLCycle, markHistoryCount, markNewsCycle, touchNewsCycle, markAILearning, markMacroShock, markMemoryMB, markError, markActiveFetches, markSelfAwareness, markLLMConfigured, markLLMAnalysis, markStrategyExplore, getEngineState, markIntradayCalls } from './engineState';
 import { fetchClassifiedNews } from './newsFetcher';
 import { processNewsPipeline } from './llmNewsPipeline';
 import { getNewsForTicker, getNewsFeed, addNewsEvents } from './newsStore';
@@ -35,7 +35,7 @@ import { runLongTermStockPicker } from './longTermStockPicker';
 import { getIntradayCalls, getIntradayPlan } from './intradayStore';
 import { evaluateRealtimeMarket, queueNewsTrigger } from './realtimeWatchdog';
 import { buildSeasonalReport, formatSeasonalReport } from './seasonalDemandEngine';
-import { sendTelegramMessage } from './newsTelegram';
+import { sendTelegramMessage, sendTelegramForHighImpact } from './newsTelegram';
 
 const ENGINE_VERSION = '2.0.0-render';
 
@@ -210,11 +210,17 @@ async function runNewsCycle(): Promise<void> {
     const existingIds = new Set(getNewsFeed(500).map(n => n.id));
     const newRaw = raw.filter(item => !existingIds.has(item.id));
     
-    if (newRaw.length === 0) return;
+    if (newRaw.length === 0) {
+      touchNewsCycle();
+      return;
+    }
 
     const { items, macro, llmEnhanced } = await processNewsPipeline(newRaw);
     markNewsCycle(items);
     addNewsEvents(items as any);
+
+    // 24x7 high-impact news/announcements/hype alerts (off-hours = WATCH).
+    try { await sendTelegramForHighImpact(items); } catch (e) { warn(`Telegram news alert error: ${e}`); }
 
     // Realtime: the moment any source delivers a new item with a ticker,
     // kick an instant ML prediction for that stock (deduped by the watchdog).
@@ -230,11 +236,33 @@ async function runNewsCycle(): Promise<void> {
     }
 
     log(`News cycle: ${items.length} items, LLM enhanced ${llmEnhanced}, BullScore ${bullScoreCalls.length}`);
+
+    // Resolve due alert outcomes using fresh cached NSE prices (self-learning).
+    try {
+      const { resolveDueAlerts } = await import('./alertIntelligence');
+      const res = await resolveDueAlerts(ticker => getLivePrice(ticker));
+      if (res.resolved > 0) log(`Alert learning: resolved ${res.resolved} outcomes from real NSE prices`);
+    } catch (e) { warn(`Alert learning error: ${e}`); }
   } catch (e) { warn(`News cycle error: ${e}`); }
 }
 
 async function runAILearningCycle(): Promise<void> {
   if (shuttingDown) return;
+  // Learning/weight updates run after market data is fresh (post-close) or during market.
+  try {
+    const { getExchangeStatus } = await import('./exchangeHours');
+    const st = getExchangeStatus('NSE');
+    if (st.session === 'CLOSED' && !st.label.includes('post-close')) {
+      // allow only around post-close review window; skip deep-closed churn
+      const ist = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+      const mins = ist.getHours()*60 + ist.getMinutes();
+      const postCloseWindow = mins >= (15*60+30) && mins <= (17*60);
+      if (!postCloseWindow) {
+        log('AI learning cycle skipped: NSE fully closed');
+        return;
+      }
+    }
+  } catch { /* ignore */ }
   try {
     const autonomous = await runAutonomousLearningCycle();
     const result = await runAdaptiveLearning();
@@ -249,6 +277,16 @@ async function runAILearningCycle(): Promise<void> {
 
 async function runStockPulseCycle(): Promise<void> {
   if (shuttingDown) return;
+  try {
+    const { getExchangeStatus } = await import('./exchangeHours');
+    const st = getExchangeStatus('NSE');
+    if (!st.open && st.session !== 'PRE' && st.session !== 'POST') {
+      // Off-hours: allow one light run only in post-close window for learning capture.
+      const ist = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+      const mins = ist.getHours()*60 + ist.getMinutes();
+      if (!(mins >= (15*60+30) && mins <= (18*60))) return;
+    }
+  } catch { /* ignore */ }
   try {
     const sp = await runStockPulseLearningCycle();
     log(`Stock Pulse 24/7: ${sp.gemsFound} gems, ${sp.tickersStudied} tickers in memory, deep ${sp.deepScanTicker || '—'}`);
@@ -352,6 +390,15 @@ async function runQuoteCycle(): Promise<void> {
     // Realtime watchdog: react to price/volume anomalies on EVERY tick — no
     // waiting for the slow ML cycle. Fire-and-forget so quotes never stall.
     void evaluateRealtimeMarket().catch(() => {});
+    // Track exact first-hit / stop times for recorded detailed alerts.
+    void import('./alertIntelligence').then(m =>
+      m.trackAlertPrices(t => getLivePrice(t)).then(r => {
+        for (const rec of r.newHits) {
+          void m.formatHitConfirmation(rec);
+          log(`Alert HIT: ${rec.primaryTicker} ${rec.direction} ${rec.expectedMovePct}% @ ${new Date(rec.hitAt!).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST`);
+        }
+      })
+    ).catch(() => {});
   } catch (e) {
     const raw = String(e);
     const short = raw.includes('400') || raw.includes('Bad Request') || raw.includes('<!doctype')
@@ -365,6 +412,15 @@ async function runQuoteCycle(): Promise<void> {
 
 async function runMLCycle(): Promise<void> {
   if (shuttingDown) return;
+  // Only predict during NSE market-active windows (pre/open/post). No closed-market "solving".
+  try {
+    const { getExchangeStatus } = await import('./exchangeHours');
+    const st = getExchangeStatus('NSE');
+    if (!st.open && st.session !== 'PRE' && st.session !== 'POST') {
+      log('ML cycle skipped: NSE closed (no stale prediction generation)');
+      return;
+    }
+  } catch { /* fail-open only if status check itself errors */ }
   const batch: string[] = [];
   const universe = getFullUniverse();
   for (let i = 0; i < ML_BATCH_SIZE; i++) {
@@ -614,6 +670,39 @@ export async function startBackgroundEngine(): Promise<void> {
   void runQuoteCycle();
   quoteTimer = setInterval(() => { void runQuoteCycle(); }, QUOTE_INTERVAL_MS);
 
+  const OPEN_CONFIRM_GUARD = '__openConfirmSentDate';
+
+  // 9:16 IST: explicit NSE open-confirmation ping backed by live quote evidence.
+  const sendOpenConfirmation = async (): Promise<void> => {
+    const g = globalThis as unknown as Record<string, string | undefined>;
+    const istDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    if (g[OPEN_CONFIRM_GUARD] === istDate) return;
+    try {
+      const { getExchangeStatus } = await import('./exchangeHours');
+      const nse = getExchangeStatus('NSE');
+      if (!nse.open) { log('Open confirmation skipped: NSE not open'); return; }
+      const quotes = getAllCachedQuotes();
+      const priced = Object.values(quotes).filter(q => q.price > 0).length;
+      if (priced < 10) { log(`Open confirmation skipped: only ${priced} live priced quotes`); return; }
+      g[OPEN_CONFIRM_GUARD] = istDate;
+      const { getMarketContext } = await import('./quoteFetcher');
+      const mkt = getMarketContext();
+      const movers = Object.entries(quotes)
+        .filter(([, q]) => q.price > 0 && q.changePercent != null)
+        .sort((a, b) => Math.abs(b[1].changePercent || 0) - Math.abs(a[1].changePercent || 0))
+        .slice(0, 5)
+        .map(([sym, q]) => `${sym.replace(/\.NS$/, '')} ${q.changePercent! >= 0 ? '+' : ''}${q.changePercent!.toFixed(2)}%`);
+      await sendTelegramMessage(
+        `✅ <b>NSE OPEN CONFIRMED</b> (${istDate}, 9:16 IST)\n` +
+        `Live feed: <b>${priced} Indian quotes priced</b> | ${nse.label}\n` +
+        `NIFTY 50: ${mkt.niftyChangePct >= 0 ? '+' : ''}${mkt.niftyChangePct.toFixed(2)}% | Sensex: ${mkt.sensexChangePct >= 0 ? '+' : ''}${mkt.sensexChangePct.toFixed(2)}%\n` +
+        `Top open movers: ${movers.join(' · ') || 'awaiting live tape'}\n` +
+        `Actionable realtime alerts, open-confirmation momentum picks, intraday & post-market outcome tracking are now active.`
+      );
+      log(`Open confirmation sent (${priced} live quotes)`);
+    } catch (e) { warn(`Open confirmation error: ${e}`); }
+  };
+
   const scheduleML = () => {
     if (shuttingDown) return;
     mlTimer = setTimeout(async () => {
@@ -626,17 +715,25 @@ export async function startBackgroundEngine(): Promise<void> {
     scheduleML();
   }, 15000);
 
-  // News + LLM + elite feeds every 60 seconds (Near Real-Time for Intraday)
+  // 24x7 news/announcements/hype analysis (ingest + classify + store).
+  // Actionable trade predictions/alerts remain gated to NSE market sessions.
   newsTimer = setInterval(async () => {
     if (shuttingDown) return;
-    await runNewsCycle();
+    try { await runNewsCycle(); } catch (e) { warn(`News cycle error: ${e}`); }
   }, 60000);
-  setTimeout(() => runNewsCycle(), 8000);
-
+  setTimeout(() => { void runNewsCycle().catch(e => warn(`News cycle error: ${e}`)); }, 8000);
   // Autonomous validate + experience + weights every 15 min
   autonomousTimer = setInterval(() => {
     runAutonomousLearningCycle().catch(e => warn(`Autonomous learning err: ${e}`));
   }, 15 * 60 * 1000); // 15 mins
+
+  // Source/hype reliability digest: first after 90 min, then every 4 hours.
+  setTimeout(() => {
+    import('./alertLearningDigest').then(m => m.sendLearningDigest(false)).catch(e => warn(`Learning digest err: ${e}`));
+  }, 90 * 60 * 1000);
+  setInterval(() => {
+    import('./alertLearningDigest').then(m => m.sendLearningDigest(false)).catch(e => warn(`Learning digest err: ${e}`));
+  }, 4 * 60 * 60 * 1000);
 
   // Prefetch core history for momentum & trust engine (in background)
   setTimeout(() => {
@@ -728,6 +825,8 @@ export async function startBackgroundEngine(): Promise<void> {
       // NSE pre-open endpoint is briefly blocked; the scan is idempotent.
       void runPreMarketMomentumScan('PRE_OPEN');
       if (mm === 7) void runPreMarketAlphaCycle(true); // 9:07 AM Pre-Open Scan
+    } else if (hh === 9 && mm === 16) {
+      void sendOpenConfirmation();
     } else if (hh === 9 && mm >= 18 && mm <= 27) {
       // OPEN CONFIRMATION: 9:18-9:27 IST. The regular session opens at 9:15,
       // so live quotes only have TODAY's open from ~9:16 onward — scanning at
@@ -753,8 +852,9 @@ export async function startBackgroundEngine(): Promise<void> {
       // 16:00 post-market review retried). RunDailySummary has its own guard.
       void runDailySummary().catch(e => warn(`Daily summary error: ${e}`));
     } else if (hh === 16 && mm === 15) {
-      // 16:15 final fallback: last attempt before the post-market window closes
+      // 16:15 final fallback + evening prediction cross-check (hit times, errors, poor methods)
       void runPostMarketReview().catch(e => warn(`Post-market review final attempt error: ${e}`));
+      void import('./alertLearningDigest').then(m => m.sendEveningCrossCheck()).catch(e => warn(`Evening cross-check error: ${e}`));
     } else if (hh === 16 && mm === 20) {
       // 16:20 Long-term study system (weekdays, IST):
       //   Mon-Thu: daily deep scan of Nifty 500 → top 20 → daily observations
@@ -922,7 +1022,7 @@ let alphaDiscoveryTimer: ReturnType<typeof setInterval> | null = null;
 
   log(`Started polling: ML(${ML_BATCH_SIZE} tickers), Quotes(${QUOTE_INTERVAL_MS}ms), News, Intraday...`);
   log(`Engine v${ENGINE_VERSION} started — ${QUOTE_INTERVAL_MS}ms quotes, ML (${ML_BATCH_SIZE}/cycle), 60s news, Pre-Market Alpha (8:00/9:07 IST), 5min autonomous, 10min AI, 12min Stock Pulse, 2hr Weekend Offline, 6hr IPO Scan`);
-  log(`Render platform: ${process.env.RENDER ? 'yes' : 'no'}`);
+  log(`Render platform: ${process.env.RENDER === 'true' ? 'yes' : 'no'}`);
 }
 
 function gracefulShutdown(signal?: string): void {
@@ -1012,6 +1112,8 @@ async function runRiskManagementCycle(): Promise<void> {
     const sp500DropImpact = beta * -0.10 * realPortfolioValue; 
     const vixSpikeImpact = beta * -0.05 * realPortfolioValue;
 
+    const niftyShockImpact = beta * -0.10 * realPortfolioValue;
+    const indiaVixSpikeImpact = beta * -0.05 * realPortfolioValue;
     const fullPayload = {
       portfolioValue: realPortfolioValue,
       valueAtRisk95: risk.valueAtRisk95,
@@ -1019,8 +1121,8 @@ async function runRiskManagementCycle(): Promise<void> {
       maxDrawdown: risk.maxDrawdown,
       sharpeRatio: risk.sharpeRatio,
       stressTests: [
-        { scenario: 'S&P 500 -10%', impact: sp500DropImpact, color: 'text-red-400' },
-        { scenario: 'VIX Spike +20', impact: vixSpikeImpact, color: 'text-yellow-400' }
+        { scenario: 'NIFTY 50 -10%', impact: niftyShockImpact, color: 'text-red-400' },
+        { scenario: 'India VIX +20%', impact: indiaVixSpikeImpact, color: 'text-yellow-400' }
       ]
     };
     markRiskCycle(positions.length, risk.sharpeRatio, risk.maxDrawdown, fullPayload);

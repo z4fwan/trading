@@ -260,16 +260,17 @@ export async function sendAnnouncementAlert(announcement: {
   const marketBadge = getMarketBadge(announcement.symbol);
   const movePct = announcement.ai_analysis?.expected_movement_pct || 'N/A';
   const score = announcement.prediction?.momentum_score ?? 'N/A';
-
   const timeStr = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
   const text = `
 [${marketBadge} MARKET] ${emoji} <b>CORPORATE ANNOUNCEMENT</b>
-<b>${announcement.symbol}</b> — ${announcement.company}
-💰 <b>Price at Alert:</b> <code>Check Terminal</code>
+<b>${announcement.symbol}</b> — ${escapeHtml(announcement.company)}
 🕒 <b>Time (IST):</b> ${timeStr}
 
-<b>Type:</b> ${cat.replace(/_/g, ' ')}
-<b>Signal:</b> ${signal} ${movePct !== 'N/A' ? `| Expected: ${movePct}` : ''} ${score !== 'N/A' ? `| Score: ${score}` : ''}
+<b>Type:</b> ${escapeHtml(cat.replace(/_/g, ' '))}
+<b>Signal:</b> ${escapeHtml(signal)} ${movePct !== 'N/A' ? `| Expected: ${escapeHtml(movePct)}` : ''} ${score !== 'N/A' ? `| Score: ${score}` : ''}
+<b>Sources:</b> NSE/BSE Corporate Filing + AI Analysis
+<b>Reason:</b> Official exchange announcement mapped to ${escapeHtml(cat.replace(/_/g, ' '))} event type
+<b>Risk:</b> Verify live NSE price/volume and official filing before execution
 
 <b>Headline:</b> ${escapeHtml(announcement.headline)}
 `;
@@ -364,7 +365,9 @@ Return: ${call.predictedReturnPct >= 0 ? '+' : ''}${call.predictedReturnPct}% | 
 
   text += `\n\n#${call.ticker} #${signal} #INTRADAY`;
 
-
+  text += `\n\n<b>📡 MULTI-SOURCE EVIDENCE</b>\n• Live NSE Quote/Volume (80)\n• Candlestick Patterns / TA (65)\n• AI Reasoning Engine (60)`;
+  text += `\n<b>Hype / Expected:</b> ${call.predictedReturnPct >= 0 ? '+' : ''}${call.predictedReturnPct}% over 2h intraday horizon`;
+  text += `\n<b>Learning:</b> Outcome tracked on live NSE prices (hit time + error severity) to calibrate future confidence.`;
 
   try {
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
@@ -387,22 +390,27 @@ export async function sendPreMarketMomentumReport(
   if (!token || !chatId || picks.length === 0) return;
 
   const headline = window === 'PRE_OPEN'
-    ? '🔥 *FINAL PRE-OPEN ORDER BOOK CONFIRMATION*'
+    ? '🔥 <b>FINAL PRE-OPEN ORDER BOOK CONFIRMATION</b>'
     : window === 'RE_SCAN'
-      ? '⚡ *LATE-BREAKOUT RESCAN — NEW MOMENTUM CATCHES*'
-      : '🔥 *OPEN CONFIRMATION — MOMENTUM PICKS HOLDING*';
+      ? '⚡ <b>LATE-BREAKOUT RESCAN — NEW MOMENTUM CATCHES</b>'
+      : '🔥 <b>OPEN CONFIRMATION — MOMENTUM PICKS HOLDING</b>';
 
   const track = stats.resolved > 0
     ? `\n📊 Track record: ${stats.hits + stats.ok}/${stats.resolved} wins (${(stats.winRate * 100).toFixed(0)}%)`
     : '\n📊 Track record: calibrating (no resolved picks yet)';
 
-  let text = `${headline}\n══════════════════════\nLong-only gap-and-go candidates confirmed from the NSE pre-open order book${track}\n`;
+  let text = `🧠 <b>QUANTUM ALPHA · INTRADAY PICKS (${window.replace('_', ' ')})</b>\n` +
+    `${headline}\n══════════════════════\n` +
+    `Long-only gap-and-go candidates confirmed from NSE pre-open / live order flow${track}\n`;
 
   picks.forEach((p, i) => {
-    text += `\n${i + 1}. <b>${p.ticker}</b> — ${p.name}\n`;
-    text += `Conviction: <b>${p.score}/100</b>\n`;
-    text += `Why: ${p.signals.join(', ')}\n`;
+    const expPct = p.entry > 0 ? (p.target - p.entry) / p.entry * 100 : 0;
+    text += `\n${i + 1}. <b>${p.ticker}</b> — ${escapeHtml(p.name)}\n`;
+    text += `Conviction: <b>${p.score}/100</b> | Gap: ${p.gapPct >= 0 ? '+' : ''}${p.gapPct.toFixed(2)}% | Expected: +${expPct.toFixed(1)}%\n`;
+    text += `<b>Reason / Hype:</b> ${p.signals.slice(0, 4).map(escapeHtml).join(' | ')}\n`;
     text += `Entry: <code>₹${p.entry}</code> → Target: <code>₹${p.target}</code> | Stop: <code>₹${p.stop}</code>\n`;
+    text += `<b>Sources:</b> NSE Pre-Open Book + Live Quotes + Momentum Scorer\n`;
+    text += `Intraday: primary (2h) | Swing/Long-term: confirm with sustained flows\n`;
     text += `   #${p.ticker} #BUY #MOMENTUM\n`;
   });
 
@@ -455,25 +463,26 @@ export async function sendRealtimePredictionAlert(alert: {
 }): Promise<void> {
   const { token, chatId } = getBotCredentials(alert.ticker);
   if (!token || !chatId) return;
-  const emoji = alert.direction === 'BULLISH' ? '🟢' : '🔴';
+  const conflict = (alert.direction === 'BULLISH' && alert.probability < 50) ||
+                   (alert.direction === 'BEARISH' && alert.probability >= 50);
   const signal = alert.direction === 'BULLISH' ? 'BUY' : 'SELL';
   const marketBadge = getMarketBadge(alert.ticker);
   const timeStr = new Date(alert.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
-  // When the ML probability contradicts the headline sentiment the alert is a
-  // catalyst read, not a market call — say so instead of printing "BUY" while
-  // the ML line right below says the stock is heading down.
-  const conflict = (alert.direction === 'BULLISH' && alert.probability < 50) ||
-                   (alert.direction === 'BEARISH' && alert.probability >= 50);
-  const signalLabel = conflict
-    ? `${signal} — ML DISAGREES (news-driven)`
-    : signal;
-  const text = `\n[${marketBadge} MARKET] ${emoji} ⚡ <b>REALTIME AI PREDICTION</b>
-<b>${alert.ticker}</b> — ${alert.name} | <b>${signalLabel}</b> (${alert.confidence}%)
+  const expectedMovePct = Math.max(0.5, Math.min(6, Math.abs(alert.changePercent) * 0.7 + 1.0));
+  const dirSign = alert.direction === 'BEARISH' ? -1 : 1;
+  const target = (alert.price * (1 + dirSign * expectedMovePct / 100)).toFixed(2);
+  const stop = (alert.price * (1 - dirSign * Math.max(0.4, expectedMovePct * 0.5) / 100)).toFixed(2);
+  const text = `\n[${marketBadge} MARKET] ${alert.direction === 'BULLISH' ? '🟢' : '🔴'} ⚡ <b>REALTIME AI PREDICTION</b>
+<b>${alert.ticker}</b> — ${escapeHtml(alert.name)} | <b>${signal}${conflict ? ' — ML DISAGREES (news-driven)' : ''}</b> (${alert.confidence}%)
 
-🎯 <b>Trigger:</b> ${escapeHtml(alert.detail)}
-🧠 <b>ML Probability:</b> ${alert.probability >= 50 ? 'up' : 'down'} ${alert.probability}%
+🎯 <b>Reason / Trigger:</b> ${escapeHtml(alert.detail)}
+🧠 <b>ML Probability:</b> ${alert.probability >= 50 ? 'up' : 'down'} ${alert.probability}%${alert.model ? ` | Model: ${escapeHtml(alert.model)}` : ''}
 💰 <b>Price:</b> <code>₹${alert.price}</code> (${alert.changePercent >= 0 ? '+' : ''}${alert.changePercent.toFixed(2)}% day)
-🕒 <b>Time (IST):</b> ${timeStr}${alert.model ? `\n📦 <b>Model:</b> ${alert.model}` : ''}
+📌 <b>Expected Move:</b> ${dirSign > 0 ? '+' : ''}${(dirSign * expectedMovePct).toFixed(1)}% in 2h | Target ₹${target} | Stop ₹${stop}
+📡 <b>Sources:</b> ${alert.trigger === 'NEWS' ? 'News Catalyst + ML Ensemble' : 'Live NSE Price/Volume + ML Ensemble'}
+🧠 <b>Learning:</b> Outcome + exact hit time tracked on live NSE prices.
+
+🕒 <b>Time (IST):</b> ${timeStr}
 
 #${alert.ticker} #${signal} #REALTIME`;
 
@@ -490,7 +499,14 @@ export async function sendAICandidateAlert(result: { ticker: string; direction: 
   if (!token || !chatId) return;
   const dirEmoji = result.direction === 'BULLISH' ? '🟢' : '🔴';
   const marketBadge = getMarketBadge(result.ticker);
-  const text = `[${marketBadge} MARKET] ${dirEmoji} <b>AI Candidate</b>\n${result.ticker} — ${result.direction} (${result.confidence}%)\nEntry: ₹${result.entryPrice} | Target: ₹${result.targetPrice}\n\n${result.reasoning.slice(0, 3).map(r => `• ${escapeHtml(r)}`).join('\n')}`;
+  const expectedMovePct = result.entryPrice > 0
+    ? Math.abs(result.targetPrice - result.entryPrice) / result.entryPrice * 100 : 1.5;
+  const text = `[${marketBadge} MARKET] ${dirEmoji} <b>AI CANDIDATE · DETAILED</b>\n` +
+    `<b>${result.ticker}</b> — ${escapeHtml(result.direction)} (${result.confidence}%)\n` +
+    `<b>Expected:</b> ${expectedMovePct.toFixed(1)}% | Entry: ₹${result.entryPrice} | Target: ₹${result.targetPrice}\n` +
+    `<b>Reason:</b> ${result.reasoning.slice(0, 3).map(r => escapeHtml(r)).join(' | ')}\n` +
+    `<b>Sources:</b> AI Learning Engine + Technical/ML Ensemble\n` +
+    `<b>Learning:</b> Outcome + exact hit time tracked on live NSE prices.`;
   await sendTelegramMessage(text);
 }
 

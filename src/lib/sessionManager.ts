@@ -53,8 +53,19 @@ export function getSessionCookie(): SessionData | null {
   try {
     const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_KEY}=([^;]*)`));
     if (!match) return null;
-    const session = JSON.parse(decodeURIComponent(match[1]));
-    if (Date.now() > session.expiresAt) {
+    // Cookies written by document.cookie are encoded once; legacy server cookies
+    // were double-encoded, so decode until valid JSON or no more escapes remain.
+    let value = match[1];
+    let session: SessionData | null = null;
+    for (let i = 0; i < 3; i++) {
+      try {
+        session = JSON.parse(value) as SessionData;
+        break;
+      } catch {
+        try { value = decodeURIComponent(value); } catch { break; }
+      }
+    }
+    if (!session || Date.now() > session.expiresAt) {
       destroySessionCookie();
       return null;
     }

@@ -111,8 +111,7 @@ function persist(): void {
       } as any)
       .then(({ error }) => {
         if (error) console.warn(`[PreMarketMomentum] supabase persist error: ${error.message}`);
-      })
-      .catch(() => { /* ignore */ });
+      });
   }
 }
 
@@ -126,8 +125,9 @@ export async function restorePreMarketState(): Promise<void> {
       .select('key_value')
       .eq('key_name', SUPABASE_STORE_KEY)
       .maybeSingle();
-    if (error || !data?.key_value) return;
-    const parsed = JSON.parse(data.key_value as string) as Partial<PersistedData>;
+    const rowData = data as any;
+    if (error || !rowData?.key_value) return;
+    const parsed = JSON.parse(rowData.key_value as string) as Partial<PersistedData>;
     if (Array.isArray(parsed.predictions) && parsed.predictions.length > 0) {
       predictions.push(...(parsed.predictions as MomentumPrediction[]));
       if (parsed.lastScanDate) lastScanDate = parsed.lastScanDate;
@@ -154,9 +154,9 @@ async function notifyEmptyMomentumReport(window: 'PRE_OPEN' | 'POST_OPEN'): Prom
   emptyNoticeSent = todayKey;
   try {
     await sendTelegramMessage(
-      `📭 *NO ${WINDOW_LABELS[window].toUpperCase()}* — 0 qualifying momentum picks\n` +
-      `The market simply has no gap-and-go setup clearing the score gate right now. ` +
-      `Next scan: ${window === 'PRE_OPEN' ? '9:12 open confirmation' : '9:30 late-breakout rescan'} IST.`
+      `📭 <b>NO ${WINDOW_LABELS[window].toUpperCase()}</b> — 0 qualifying momentum picks\n` +
+      `No NSE setup cleared the live evidence/score gate right now (no fabricated signals). ` +
+      `Next scan: ${window === 'PRE_OPEN' ? '9:16 open confirmation' : '9:30 late-breakout rescan'} IST.`
     );
     console.log(`[PreMarketMomentum] ${window}: sent 0-pick notice`);
   } catch (e) {
@@ -408,6 +408,24 @@ export async function runPreMarketMomentumScan(window: MomentumWindow, opts?: { 
       status: 'PENDING',
       createdAt: now.getTime(),
     });
+    // Record for exact hit-time + source/method learning (live prices only).
+    try {
+      const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
+      const src = `MOMENTUM_${window}`;
+      const expPct = pick.entry > 0 ? Math.abs(pick.target - pick.entry) / pick.entry * 100 : 1.5;
+      const cal = await calibrateConfidence(pick.score, src, 'INTRADAY', 55, `${src}|GAP_AND_GO`);
+      await recordAlert({
+        tickers: [pick.ticker], primaryTicker: pick.ticker, source: src,
+        sources: [{ name: 'NSE Pre-Open Book', verificationScore: 80 }, { name: 'Live Quote/Volume', verificationScore: 75 }],
+        eventType: `MOMENTUM_${window}`, horizon: 'INTRADAY', direction: 'BULLISH',
+        entryPrice: pick.entry, expectedMovePct: expPct,
+        confidence: cal.confidence, rawConfidence: pick.score,
+        hypeScore: 55, verificationScore: 75,
+        reasons: pick.signals.slice(0, 4),
+        risks: ['Gap-and-go can fade after open — honour stop'],
+        mode: 'ACTIONABLE', horizonMinutes: 120,
+      });
+    } catch { /* learning store optional */ }
   }
   persist();
 
@@ -440,7 +458,7 @@ export async function resolvePreMarketPredictions(now = new Date()): Promise<num
       try {
         const livePrice = await getLivePrice(yahooSym);
         if (livePrice && livePrice > 0) {
-          q = { price: livePrice, high: livePrice, low: livePrice, open: livePrice, volume: 0, change: 0, changePercent: 0 };
+          q = { price: livePrice, high: livePrice, low: livePrice, open: livePrice, volume: 0, change: 0, changePercent: 0 } as any;
         }
       } catch { /* ticker unavailable */ }
     }

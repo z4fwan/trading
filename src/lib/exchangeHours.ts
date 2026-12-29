@@ -45,143 +45,35 @@ function getExchangeTimezone(id: ExchangeId): string {
   }
 }
 
+function nseStatus(now = new Date()): ExchangeStatus {
+  const { day, hour, minute } = partsInTimeZone('Asia/Kolkata', now);
+  const mins = hour * 60 + minute;
+  const openStart = 9 * 60 + 15;
+  const openEnd = 15 * 60 + 30;
+  const preStart = 9 * 60;
+  const localTime = formatLocal('Asia/Kolkata', now);
+
+  if (day === 0 || day === 6) {
+    return { id: 'NSE', open: false, session: 'CLOSED', label: 'NSE weekend (closed)', localTime, extendedActive: false };
+  }
+  if (mins >= openStart && mins <= openEnd) {
+    return { id: 'NSE', open: true, session: 'OPEN', label: 'NSE regular session', localTime, extendedActive: true };
+  }
+  if (mins >= preStart && mins < openStart) {
+    return { id: 'NSE', open: false, session: 'PRE', label: 'NSE pre-open', localTime, extendedActive: true };
+  }
+  if (mins > openEnd && mins < 17 * 60) {
+    return { id: 'NSE', open: false, session: 'POST', label: 'NSE post-close', localTime, extendedActive: true };
+  }
+  return { id: 'NSE', open: false, session: 'CLOSED', label: 'NSE closed', localTime, extendedActive: false };
+}
+
 export function getExchangeStatus(id: ExchangeId, now = new Date()): ExchangeStatus {
-  // Crypto: 24/7/365
-  if (id === 'CRYPTO') {
-    const localTime = formatLocal('UTC', now);
-    return { id, open: true, session: 'OPEN', label: 'Crypto 24/7', localTime, extendedActive: true };
-  }
-
-  // Forex: 24/5 (Sunday 5pm ET – Friday 5pm ET)
-  if (id === 'FOREX') {
-    const { day, hour, minute } = partsInTimeZone('America/New_York', now);
-    const localTime = formatLocal('UTC', now);
-    // Forex opens Sunday 5pm ET, closes Friday 5pm ET
-    if (day === 6 || (day === 0 && hour < 17) || (day === 5 && hour >= 17)) {
-      return { id, open: false, session: 'CLOSED', label: 'Forex weekend', localTime, extendedActive: false };
-    }
-    return { id, open: true, session: 'OPEN', label: 'Forex 24/5', localTime, extendedActive: true };
-  }
-
-  // NSE: Mon-Fri 9:15 AM – 3:30 PM IST
-  if (id === 'NSE') {
-    const { day, hour, minute } = partsInTimeZone('Asia/Kolkata', now);
-    const mins = hour * 60 + minute;
-    const openStart = 9 * 60 + 15;
-    const openEnd = 15 * 60 + 30;
-    const preStart = 9 * 60;
-    const localTime = formatLocal('Asia/Kolkata', now);
-
-    if (day === 0 || day === 6) {
-      return { id, open: false, session: 'CLOSED', label: 'NSE weekend', localTime, extendedActive: false };
-    }
-    if (mins >= openStart && mins <= openEnd) {
-      return { id, open: true, session: 'OPEN', label: 'NSE regular session', localTime, extendedActive: true };
-    }
-    if (mins >= preStart && mins < openStart) {
-      return { id, open: false, session: 'PRE', label: 'NSE pre-open', localTime, extendedActive: true };
-    }
-    if (mins > openEnd && mins < 17 * 60) {
-      return { id, open: false, session: 'POST', label: 'NSE post-close', localTime, extendedActive: true };
-    }
-    return { id, open: false, session: 'CLOSED', label: 'NSE closed', localTime, extendedActive: false };
-  }
-
-  // US: Mon-Fri 9:30 AM – 4:00 PM ET (pre 4am, post 8pm)
-  if (id === 'US') {
-    const { day, hour, minute } = partsInTimeZone('America/New_York', now);
-    const mins = hour * 60 + minute;
-    const openStart = 9 * 60 + 30;
-    const openEnd = 16 * 60;
-    const preStart = 4 * 60;
-    const postEnd = 20 * 60;
-    const localTime = formatLocal('America/New_York', now);
-
-    if (day === 0 || day === 6) {
-      return { id, open: false, session: 'CLOSED', label: 'US weekend', localTime, extendedActive: false };
-    }
-    if (mins >= openStart && mins < openEnd) {
-      return { id, open: true, session: 'OPEN', label: 'US regular session', localTime, extendedActive: true };
-    }
-    if (mins >= preStart && mins < openStart) {
-      return { id, open: false, session: 'PRE', label: 'US pre-market', localTime, extendedActive: true };
-    }
-    if (mins >= openEnd && mins < postEnd) {
-      return { id, open: false, session: 'POST', label: 'US after-hours', localTime, extendedActive: true };
-    }
-    return { id, open: false, session: 'CLOSED', label: 'US closed', localTime, extendedActive: false };
-  }
-
-  // LSE: Mon-Fri 8:00 AM – 4:30 PM GMT
-  if (id === 'LSE') {
-    const { day, hour, minute } = partsInTimeZone('Europe/London', now);
-    const mins = hour * 60 + minute;
-    const openStart = 8 * 60;
-    const openEnd = 16 * 60 + 30;
-    const localTime = formatLocal('Europe/London', now);
-
-    if (day === 0 || day === 6) {
-      return { id, open: false, session: 'CLOSED', label: 'LSE weekend', localTime, extendedActive: false };
-    }
-    if (mins >= openStart && mins < openEnd) {
-      return { id, open: true, session: 'OPEN', label: 'LSE regular session', localTime, extendedActive: true };
-    }
-    return { id, open: false, session: 'CLOSED', label: 'LSE closed', localTime, extendedActive: false };
-  }
-
-  // TSE: Mon-Fri 9:00 AM – 3:00 PM JST
-  if (id === 'TSE') {
-    const { day, hour, minute } = partsInTimeZone('Asia/Tokyo', now);
-    const mins = hour * 60 + minute;
-    const openStart = 9 * 60;
-    const openEnd = 15 * 60;
-    const localTime = formatLocal('Asia/Tokyo', now);
-
-    if (day === 0 || day === 6) {
-      return { id, open: false, session: 'CLOSED', label: 'TSE weekend', localTime, extendedActive: false };
-    }
-    if (mins >= openStart && mins < openEnd) {
-      return { id, open: true, session: 'OPEN', label: 'TSE regular session', localTime, extendedActive: true };
-    }
-    return { id, open: false, session: 'CLOSED', label: 'TSE closed', localTime, extendedActive: false };
-  }
-
-  // HKEX: Mon-Fri 9:30 AM – 4:00 PM HKT
-  if (id === 'HKEX') {
-    const { day, hour, minute } = partsInTimeZone('Asia/Hong_Kong', now);
-    const mins = hour * 60 + minute;
-    const openStart = 9 * 60 + 30;
-    const openEnd = 16 * 60;
-    const localTime = formatLocal('Asia/Hong_Kong', now);
-
-    if (day === 0 || day === 6) {
-      return { id, open: false, session: 'CLOSED', label: 'HKEX weekend', localTime, extendedActive: false };
-    }
-    if (mins >= openStart && mins < openEnd) {
-      return { id, open: true, session: 'OPEN', label: 'HKEX regular session', localTime, extendedActive: true };
-    }
-    return { id, open: false, session: 'CLOSED', label: 'HKEX closed', localTime, extendedActive: false };
-  }
-
-  // FWB: Mon-Fri 9:00 AM – 5:30 PM CET
-  if (id === 'FWB') {
-    const { day, hour, minute } = partsInTimeZone('Europe/Berlin', now);
-    const mins = hour * 60 + minute;
-    const openStart = 9 * 60;
-    const openEnd = 17 * 60 + 30;
-    const localTime = formatLocal('Europe/Berlin', now);
-
-    if (day === 0 || day === 6) {
-      return { id, open: false, session: 'CLOSED', label: 'FWB weekend', localTime, extendedActive: false };
-    }
-    if (mins >= openStart && mins < openEnd) {
-      return { id, open: true, session: 'OPEN', label: 'FWB regular session', localTime, extendedActive: true };
-    }
-    return { id, open: false, session: 'CLOSED', label: 'FWB closed', localTime, extendedActive: false };
-  }
-
-  const localTime = formatLocal('UTC', now);
-  return { id, open: false, session: 'CLOSED', label: 'Unknown', localTime, extendedActive: false };
+  // India-only product: only NSE drives live/frozen state. Other exchanges are
+  // reported as closed so they never make the system look "live" after NSE close.
+  if (id === 'NSE') return nseStatus(now);
+  const localTime = formatLocal(getExchangeTimezone(id), now);
+  return { id, open: false, session: 'CLOSED', label: `${id} not tracked (India-only mode)`, localTime, extendedActive: false };
 }
 
 export type MarketPhase = 'REGULAR' | 'EXTENDED' | 'OFF_HOURS' | 'WEEKEND';
@@ -192,7 +84,7 @@ export interface MarketSummary {
   crypto: ExchangeStatus;
   forex: ExchangeStatus;
   anyOpen: boolean;
-  /** Regular or extended-hours — Yahoo often still publishes trades */
+  /** Regular or extended-hours ? Yahoo often still publishes trades */
   priceTicksExpected: boolean;
   /** Feed always polls; UI shows LIVE when connected */
   feedLive: boolean;
@@ -202,18 +94,18 @@ export interface MarketSummary {
   liveExpected: boolean;
 }
 
-/** Stable SSR/hydration placeholder — no live clock strings. */
+/** Stable SSR/hydration placeholder ? no live clock strings. */
 export const STATIC_MARKET_PLACEHOLDER: MarketSummary = {
   nse: { id: 'NSE', open: false, session: 'CLOSED', label: 'NSE', localTime: '--:--', extendedActive: false },
-  us: { id: 'US', open: false, session: 'CLOSED', label: 'US', localTime: '--:--', extendedActive: false },
-  crypto: { id: 'CRYPTO', open: true, session: 'OPEN', label: 'Crypto', localTime: '--:--', extendedActive: true },
-  forex: { id: 'FOREX', open: false, session: 'CLOSED', label: 'Forex', localTime: '--:--', extendedActive: false },
-  anyOpen: true,
-  priceTicksExpected: true,
+  us: { id: 'US', open: false, session: 'CLOSED', label: 'US (not tracked)', localTime: '--:--', extendedActive: false },
+  crypto: { id: 'CRYPTO', open: false, session: 'CLOSED', label: 'Crypto (not tracked)', localTime: '--:--', extendedActive: false },
+  forex: { id: 'FOREX', open: false, session: 'CLOSED', label: 'Forex (not tracked)', localTime: '--:--', extendedActive: false },
+  anyOpen: false,
+  priceTicksExpected: false,
   feedLive: true,
-  phase: 'REGULAR',
-  statusMessage: 'Loading market status…',
-  liveExpected: true,
+  phase: 'OFF_HOURS',
+  statusMessage: 'Loading NSE market status?',
+  liveExpected: false,
 };
 
 export function classifyExchange(symbol: string): ExchangeId {
@@ -260,48 +152,34 @@ export function isSymbolFrozen(sym: string, market: MarketSummary): boolean {
 
 export function getMarketSummary(now = new Date()): MarketSummary {
   const nse = getExchangeStatus('NSE', now);
+  // India-only: never report US/crypto/forex as live.
   const us = getExchangeStatus('US', now);
   const crypto = getExchangeStatus('CRYPTO', now);
   const forex = getExchangeStatus('FOREX', now);
-  const anyOpen = nse.open || us.open || crypto.open || forex.open;
-  const isWeekend = nse.session === 'CLOSED' && nse.label.includes('weekend')
-    || us.session === 'CLOSED' && us.label.includes('weekend');
-  const inPrePost = nse.session === 'PRE' || nse.session === 'POST' || us.session === 'PRE' || us.session === 'POST';
+
+  const inPrePost = nse.session === 'PRE' || nse.session === 'POST';
+  const isWeekend = nse.session === 'CLOSED' && nse.label.includes('weekend');
 
   let phase: MarketPhase;
-  if (isWeekend && !crypto.open && !forex.open) phase = 'WEEKEND';
-  else if (anyOpen) phase = 'REGULAR';
+  if (nse.open) phase = 'REGULAR';
   else if (inPrePost) phase = 'EXTENDED';
+  else if (isWeekend) phase = 'WEEKEND';
   else phase = 'OFF_HOURS';
 
-  /** True only when at least one exchange can print new trades (regular or pre/post). */
-  const priceTicksExpected = anyOpen || inPrePost;
-
-  const openMarkets: string[] = [];
-  if (nse.open) openMarkets.push('NSE');
-  if (us.open) openMarkets.push('US');
-  if (crypto.open) openMarkets.push('Crypto');
-  if (forex.open) openMarkets.push('Forex');
-
+  const priceTicksExpected = nse.open || inPrePost;
   let statusMessage: string;
-  if (openMarkets.length > 0) {
-    statusMessage = `LIVE — ${openMarkets.join(' + ')} markets (Yahoo Finance feed)`;
-  } else if (inPrePost) {
-    statusMessage = 'LIVE — Pre/post-market: extended-hours prices from Yahoo';
-  } else if (crypto.open || forex.open) {
-    statusMessage = 'LIVE — Crypto/Forex 24/7 (Yahoo Finance feed)';
-  } else if (isWeekend) {
-    statusMessage = 'MARKET CLOSED (weekend) — Crypto & Forex still live; stock prices fixed until exchanges reopen';
-  } else {
-    statusMessage = 'MARKET CLOSED — Crypto & Forex live; stock prices fixed until next session';
-  }
+  if (nse.open) statusMessage = 'LIVE ? NSE regular session (Yahoo Finance feed)';
+  else if (nse.session === 'PRE') statusMessage = 'PRE-OPEN ? NSE pre-open (prices may move)';
+  else if (nse.session === 'POST') statusMessage = 'POST-CLOSE ? NSE closed for trading (prices frozen at close)';
+  else if (isWeekend) statusMessage = 'MARKET CLOSED (weekend) ? NSE prices frozen until next session';
+  else statusMessage = 'MARKET CLOSED ? NSE prices frozen until next session';
 
   return {
     nse,
     us,
     crypto,
     forex,
-    anyOpen,
+    anyOpen: nse.open,
     priceTicksExpected,
     feedLive: true,
     phase,

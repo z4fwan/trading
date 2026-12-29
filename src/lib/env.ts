@@ -60,5 +60,5 @@ export function logEnvStatus(): void {
   console.log(`[Env] Telegram: ${hasTelegram ? 'configured' : 'NOT SET — alerts disabled'}`);
   console.log(`[Env] Ollama: ${hasOllama ? process.env.OLLAMA_BASE_URL : 'NOT SET — local LLM disabled'}`);
   console.log(`[Env] DeepSeek: ${hasDeepseek ? 'configured' : 'NOT SET — cloud LLM disabled'}`);
-  console.log(`[Env] Platform: ${process.env.RENDER ? 'Render' : process.env.VERCEL ? 'Vercel' : 'Local'}`);
+  console.log(`[Env] Platform: ${process.env.RENDER === 'true' ? 'Render' : process.env.VERCEL === 'true' || process.env.VERCEL === '1' ? 'Vercel' : 'Local'}`);
 }

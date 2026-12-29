@@ -114,7 +114,6 @@ export interface EngineHealth {
   riskSharpe: number;
   riskMaxDrawdown: number;
 
-  liveQuantSignals?: unknown[];
   liveOptionsFlow?: unknown[];
   liveIntradayCalls?: unknown[];
   liveIntradayPlan?: unknown;
@@ -177,6 +176,35 @@ function getState(): EngineHealth {
 
 export function getEngineState(): EngineHealth { return getState(); }
 
+/**
+ * Returns the effective engine state for API routes.
+ * Under server.js (CUSTOM_SERVER=true) the engine runs in a child worker and
+ * streams its state over IPC; merging it avoids stale/zero telemetry and
+ * prevents API routes from re-running expensive work the worker already did.
+ */
+export function getEffectiveEngineState(): {
+  engine: EngineHealth;
+  cycleRates: { quotesPerMin: number; newsPerHour: number };
+} {
+  const local = getState();
+  let engine = local;
+  let cycleRates: { quotesPerMin: number; newsPerHour: number } | null = null;
+  if (process.env.CUSTOM_SERVER === 'true') {
+    const remote = (globalThis as unknown as Record<string, unknown>).__enginePayload;
+    if (remote && typeof remote === 'string' && remote.length > 2) {
+      try {
+        const parsed = JSON.parse(remote) as Partial<EngineHealth> & {
+          cycleRates?: { quotesPerMin: number; newsPerHour: number };
+        };
+        engine = { ...local, ...parsed };
+        cycleRates = parsed.cycleRates ?? null;
+      } catch { /* ignore malformed IPC payload */ }
+    }
+  }
+  if (!cycleRates) cycleRates = getCycleRates();
+  return { engine, cycleRates };
+}
+
 const MAX_NEWS_ITEMS = 50;
 
 export function markEngineRunning() {
@@ -190,7 +218,39 @@ export function markEngineStopped(signal?: string) {
   state.running = false;
   if (signal) state.lastShutdownSignal = signal;
 }
-export function markQuote(payload?: string) { const s = getState(); s.lastQuote = Date.now(); if (payload) s.quotesPayload = payload; s.cycleCounters.quotes++; }
+// Rolling cycle timestamps for real rate calculations (quotes/min, news/hour).
+// Kept outside EngineHealth so these arrays never travel over IPC.
+const RATE_KEY = '__quantumEngineRateWindow';
+interface RateWindow { quotes: number[]; news: number[]; }
+function getRateWindow(): RateWindow {
+  const g = globalThis as unknown as Record<string, RateWindow | undefined>;
+  if (!g[RATE_KEY]) g[RATE_KEY] = { quotes: [], news: [] };
+  return g[RATE_KEY]!;
+}
+function recordRate(kind: 'quotes' | 'news', now: number): void {
+  const window = getRateWindow()[kind];
+  window.push(now);
+  const cutoff = now - 3600_000;
+  while (window.length > 0 && window[0] < cutoff) window.shift();
+}
+export function getCycleRates(now = Date.now()): { quotesPerMin: number; newsPerHour: number } {
+  const window = getRateWindow();
+  const quoteCutoff = now - 60_000;
+  while (window.quotes.length > 0 && window.quotes[0] < quoteCutoff) window.quotes.shift();
+  return {
+    quotesPerMin: window.quotes.length,
+    newsPerHour: window.news.length,
+  };
+}
+
+export function markQuote(payload?: string) {
+  const now = Date.now();
+  const s = getState();
+  s.lastQuote = now;
+  if (payload) s.quotesPayload = payload;
+  s.cycleCounters.quotes++;
+  recordRate('quotes', now);
+}
 export function markWake(source: string) { const s = getState(); s.wakeCount++; s.lastWakeAt = Date.now(); s.lastWakeSource = source; }
 export function markMLCycle(trained: number, stored: number) {
   const s = getState();
@@ -201,10 +261,20 @@ export function markMLCycle(trained: number, stored: number) {
 }
 export function markHistoryCount(n: number) { getState().historyEntries = n; }
 export function markNewsCycle(items: ClassifiedNewsItem[]) {
+  const now = Date.now();
   const s = getState();
-  s.lastNewsCycle = Date.now();
+  s.lastNewsCycle = now;
   s.newsItems = items.slice(0, MAX_NEWS_ITEMS);
   s.cycleCounters.news++;
+  recordRate('news', now);
+}
+/** Record a completed news poll with no new items so caches don't appear stale. */
+export function touchNewsCycle() {
+  const now = Date.now();
+  const s = getState();
+  s.lastNewsCycle = now;
+  s.cycleCounters.news++;
+  recordRate('news', now);
 }
 export function markAILearning(result: string) {
   const s = getState();

@@ -1,4 +1,5 @@
 /** Server-side admin session check (matches middleware.ts + login cookie). */
+import { readAuthFromCookieHeader } from './authCookie';
 
 export function getIstDateParts(now = new Date()): { year: number; month: number; day: number } {
   const fmt = new Intl.DateTimeFormat('en-GB', {
@@ -21,22 +22,10 @@ export function getIstDateParts(now = new Date()): { year: number; month: number
 
 export function isAdminRequestAuthenticated(req: Request): boolean {
   const adminEmail = process.env.ADMIN_EMAIL || process.env.NEXT_PUBLIC_ADMIN_EMAIL;
-  const cookie = req.headers.get('cookie');
-  if (!cookie || !adminEmail) return false;
-  const match = cookie.match(/(?:^|;\s*)admin_auth=([^;]*)/);
-  if (!match) return false;
-  try {
-    const s = JSON.parse(decodeURIComponent(match[1])) as {
-      email?: string;
-      expiresAt?: number;
-      role?: string;
-    };
-    if (!s.email || !s.expiresAt || Date.now() > s.expiresAt) return false;
-    if (s.role === 'guest') return false;
-    return s.email === adminEmail || s.role === 'admin';
-  } catch {
-    return false;
-  }
+  const session = readAuthFromCookieHeader(req.headers.get('cookie'));
+  if (!session || !adminEmail) return false;
+  if (session.role === 'guest') return false;
+  return session.email === adminEmail || session.role === 'admin';
 }
 
 export function isReportSecretValid(req: Request): boolean {

@@ -69,7 +69,7 @@ export default function ReviewQueue() {
                   <div className="text-xs font-bold text-blue-400 mb-2 font-mono flex items-center gap-2">
                     <span>🧠</span> AI DEEP STUDY ANNOTATION
                   </div>
-                  <p className="text-sm text-slate-300 italic font-mono leading-relaxed">"{item.aiDeepStudy}"</p>
+                  <p className="text-sm text-slate-300 italic font-mono leading-relaxed">&quot;{item.aiDeepStudy}&quot;</p>
                 </div>
               )}
               

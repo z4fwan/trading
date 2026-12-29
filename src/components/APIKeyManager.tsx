@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 
 interface SavedKey {
   key_name: string;
-  updated_at: number;
+  updated_at?: number | null;
 }
 
 export default function APIKeyManager() {
@@ -74,7 +74,11 @@ export default function APIKeyManager() {
             {keys.map(k => (
               <div key={k.key_name} className="flex justify-between items-center text-xs font-mono bg-black/40 px-2 py-1.5 rounded border border-slate-800">
                 <span className="text-slate-300 font-bold">{k.key_name}</span>
-                <span className="text-slate-500">Updated: {new Date(k.updated_at).toLocaleString()}</span>
+                <span className="text-slate-500">
+                  {typeof k.updated_at === 'number' && Number.isFinite(k.updated_at)
+                    ? `Updated: ${new Date(k.updated_at).toLocaleString()}`
+                    : 'Configured'}
+                </span>
               </div>
             ))}
           </div>

@@ -1,5 +1,5 @@
 import { startBackgroundEngine } from './lib/backgroundEngine';
-import { getEngineState } from './lib/engineState';
+import { getCycleRates, getEngineState } from './lib/engineState';
 
 console.log('[Worker] Starting Dedicated ML Background Engine...');
 
@@ -70,7 +70,7 @@ setInterval(() => {
     const state = getEngineState();
     // Exclude the huge raw quotesPayload from the engine state to save bandwidth (it's sent via QUOTE_PAYLOAD)
     const { quotesPayload, ...engineData } = state;
-    const stateStr = JSON.stringify(engineData);
+    const stateStr = JSON.stringify({ ...engineData, cycleRates: getCycleRates() });
     if (stateStr !== lastEnginePayloadStr) {
         lastEnginePayloadStr = stateStr;
         if (process.send) {

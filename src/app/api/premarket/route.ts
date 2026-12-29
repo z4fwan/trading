@@ -21,7 +21,7 @@ type PreMarketPayload = {
  * durable Supabase snapshot (which also survives restarts).
  */
 function readSharedState(): PreMarketPayload | null {
-  const raw = (globalThis as Record<string, string>).__premarketPayload;
+  const raw = (globalThis as unknown as Record<string, string>).__premarketPayload;
   if (raw) {
     try { return JSON.parse(raw) as PreMarketPayload; } catch { /* fall through */ }
   }

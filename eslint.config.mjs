@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     "demo-annual-report-preview.html",
     "scripts/**",
+    "niva_decompiled/**",
+    "revert.js",
   ]),
   {
     rules: {

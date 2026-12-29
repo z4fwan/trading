@@ -180,7 +180,7 @@ export default function StockMarketList() {
             {filteredList.slice(0, 100).map(s => renderRow(s.ticker))}
             {filteredList.length === 0 && (
               <div className="text-center py-8 font-mono">
-                <div className="text-[10px] text-slate-500">No match for "{search}"</div>
+                <div className="text-[10px] text-slate-500">No match for &quot;{search}&quot;</div>
               </div>
             )}
           </div>

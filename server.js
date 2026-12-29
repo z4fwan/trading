@@ -30,10 +30,9 @@ global.__lastCronWake = 0;
 global.__lastHttpRequest = Date.now();
 process.env.CUSTOM_SERVER = 'true';
 
-// ─── IST Auto-Shutdown for Render Free Tier ─────────────────────────────────
-// The server auto-exits outside market hours to save Render free tier credits.
-// External cron (cron-job.org) pings /api/cron/wake to keep it alive during
-// the two market windows: 07:00-10:20 IST and 15:00-16:40 IST.
+// ─── IST Auto-Shutdown for Render Free Tier ONLY ────────────────────────────
+// Local runs stay up 24x7 (24x7 news/hype analysis + outcome resolution).
+// On Render free tier, auto-exit only outside the full NSE window 07:00-16:45 IST.
 function getIstNow() {
   const now = new Date();
   const t = now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit', weekday: 'short' });
@@ -45,18 +44,17 @@ function getIstNow() {
 
 function isMarketWindow(mins, weekday) {
   if (!weekday) return false;
-  // 07:00-10:30 IST (overnight AI + pre-market + morning scans)
-  if (mins >= 420 && mins <= 630) return true;
-  // 15:00-16:40 IST (resolution + post-market review)
-  if (mins >= 900 && mins <= 1000) return true;
-  return false;
+  // 07:00-16:45 IST covers overnight AI, pre-open, full NSE session (09:15-15:30),
+  // 15:45 resolution, 16:00-16:25 review and long-term study.
+  return mins >= 420 && mins <= 1005;
 }
 
 // Track HTTP activity so we don't shut down while humans are using the dashboard
 global.__lastHttpRequest = Date.now();
 
-// Auto-shutdown check every 60 seconds
+// Auto-shutdown check every 60 seconds (Render free tier only)
 setInterval(() => {
+  if (process.env.RENDER !== 'true') return;
   const ist = getIstNow();
   const now = Date.now();
   const lastWake = global.__lastCronWake || 0;

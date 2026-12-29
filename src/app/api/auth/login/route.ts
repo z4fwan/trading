@@ -52,7 +52,8 @@ export async function POST(req: Request) {
     { status: 200 },
   );
   // Must be readable by client JS (sessionManager) and by middleware — HttpOnly caused login/dashboard redirect loops.
-  res.cookies.set('admin_auth', encodeURIComponent(JSON.stringify(session)), {
+  // NextResponse.cookies.set already percent-encodes values; encoding here would double-encode the cookie.
+  res.cookies.set('admin_auth', JSON.stringify(session), {
     httpOnly: false,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',

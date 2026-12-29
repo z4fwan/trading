@@ -114,9 +114,9 @@ export async function GET(req: Request) {
   const lite = new URL(req.url).searchParams.get('lite') === '1';
   const engine = getEngineState();
 
-  // Under CUSTOM_SERVER the live quotes are produced by the child engine and
+  // Under CUSTOM_SERVER the live quotes are produced by the child engine and (NSE-only)
   // streamed into global.__quotesPayload (this process's own cache is empty).
-  const childPayload = (globalThis as Record<string, string>).__quotesPayload;
+  const childPayload = (globalThis as unknown as Record<string, string>).__quotesPayload;
   const livePayload = childPayload || engine.quotesPayload;
 
   if (livePayload) {

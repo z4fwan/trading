@@ -36,7 +36,8 @@ export async function POST(req: Request) {
     expiresAt: guest.expiresAt,
     role: 'guest',
   });
-  res.cookies.set('admin_auth', encodeURIComponent(JSON.stringify(session)), {
+  // NextResponse.cookies.set already percent-encodes the value.
+  res.cookies.set('admin_auth', JSON.stringify(session), {
     httpOnly: false,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',

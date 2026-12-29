@@ -41,7 +41,7 @@ export async function analyzeNewsWithLLM(
   headline: string,
   source: string,
   tickers: string[],
-  marketFocus: 'INDIAN' | 'INTERNATIONAL' | 'BOTH' = 'BOTH',
+  marketFocus: 'INDIAN' | 'INTERNATIONAL' | 'BOTH' = 'INDIAN',
   marketContext: string = 'No context provided',
 ): Promise<LLMNewsAnalysis | null> {
   const cacheKey = `${marketFocus}|${source}|${headline.slice(0, 60)}`;
@@ -85,7 +85,7 @@ Return ONLY valid JSON:
 
   const userPrompt = `Market focus: ${marketFocus}\nNews source: ${source}\nHeadline: ${headline}\nKnown related tickers: ${tickers.join(', ') || 'none'}`;
 
-  const { content, error } = await callLLM(systemPrompt, userPrompt, 400, 0.35, 'groq');
+  const { content, error } = await callLLM(systemPrompt, userPrompt, 400, 0.35);
   if (!content) {
     if (error) console.warn(`[LLM] News analysis failed: ${error}`);
     return null;
@@ -157,7 +157,7 @@ Confidence: ${confidence}%
 Technical: RSI=${rsi}, MACD=${macdHistogram > 0 ? '+' : ''}${macdHistogram.toFixed(2)}, ADX=${adx}
 Market: ${regime} regime, ${volatilityRegime} volatility${newsContext}`;
 
-  const { content, error } = await callLLM(systemPrompt, userPrompt, 350, 0.35, 'groq');
+  const { content, error } = await callLLM(systemPrompt, userPrompt, 350, 0.35);
   if (!content) {
     if (error) console.warn(`[LLM] Explanation failed: ${error}`);
     return null;
@@ -231,7 +231,7 @@ Return ONLY valid JSON:
 Stated Source: ${source}
 Live Search Results Context: ${searchContext || 'NO RECENT ARTICLES FOUND'}`;
 
-  const { content, error } = await callLLM(systemPrompt, userPrompt, 500, 0.2, 'groq');
+  const { content, error } = await callLLM(systemPrompt, userPrompt, 500, 0.2);
   if (!content) {
     return { action: 'REJECT', reasoning: `Deep study failed due to LLM error: ${error || 'Unknown'}` };
   }

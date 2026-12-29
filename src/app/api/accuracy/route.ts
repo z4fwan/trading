@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ensureBackgroundEngine } from '@/lib/ensureEngine';
+import { getEffectiveEngineState } from '@/lib/engineState';
 import { getServiceClient } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -34,18 +35,10 @@ export async function GET(req: Request) {
       pingSupabase(),
     ]);
 
-    const engine = getEngineState();
-
     // Under CUSTOM_SERVER the engine runs in the child worker; the real
     // self-awareness is computed from the DB there and streamed via IPC.
-    let engineSelfAwareness = engine.selfAwareness;
-    const childPayload = (globalThis as Record<string, string>).__enginePayload;
-    if (childPayload && typeof childPayload === 'string') {
-      try {
-        const parsed = JSON.parse(childPayload);
-        if (parsed?.selfAwareness) engineSelfAwareness = parsed.selfAwareness;
-      } catch { /* ignore */ }
-    }
+    const { engine } = getEffectiveEngineState();
+    const engineSelfAwareness = engine.selfAwareness;
     const self = engineSelfAwareness && Number(engineSelfAwareness.overallAccuracy) > 0
       ? engineSelfAwareness
       : analyzeSelf();

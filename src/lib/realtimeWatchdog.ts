@@ -95,7 +95,7 @@ const tickerStates = new Map<string, TickerState>();
 const newsLocks = new Map<string, number>();
 let inFlight = 0;
 const queue: { ticker: string; trigger: RealtimeTriggerType; detail: string; newsSentiment?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' }[] = [];
-let recentAlerts: RealtimeAlert[] = [];
+const recentAlerts: RealtimeAlert[] = [];
 let evaluating = false;
 
 export function getRealtimeAlerts(): RealtimeAlert[] {
@@ -259,8 +259,46 @@ async function runPrediction(job: { ticker: string; trigger: RealtimeTriggerType
       try { process.send({ type: 'ALERT_PAYLOAD', data: JSON.stringify(alert) }); } catch { /* worker detached */ }
     }
 
-    try { await sendRealtimePredictionAlert(alert); } catch (e) { console.warn('[RealtimeWatchdog] Telegram send failed:', e); }
-    console.log(`[RealtimeWatchdog] ${alert.trigger} ${job.ticker} ${direction} prob=${prob}% conf=${alert.confidence}`);
+    // 24x7 analysis: always compute/record.
+    // Actionable trade alerts during NSE PRE/OPEN. Off-hours NEWS/hype gets a
+    // WATCH Telegram alert (next-session context, not an executable live trade).
+    const nseNow = getExchangeStatus('NSE');
+    const actionable = nseNow.session === 'OPEN' || nseNow.session === 'PRE';
+    if (actionable) {
+      try { await sendRealtimePredictionAlert(alert); } catch (e) { console.warn('[RealtimeWatchdog] Telegram send failed:', e); }
+      // Record outcome for exact hit-time + source/hype/method learning.
+      try {
+        const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
+        const src = alert.trigger === 'NEWS' ? 'NEWS_TRIGGER' : 'LIVE_WATCHDOG';
+        const eventType = alert.trigger === 'NEWS' ? 'NEWS_TRIGGER' : 'LIVE_MOMENTUM';
+        const hype = alert.trigger === 'NEWS' ? 75 : 55;
+        const cal = await calibrateConfidence(alert.confidence, src, 'INTRADAY', hype, `${src}|${eventType}`);
+        await recordAlert({
+          tickers: [alert.ticker], primaryTicker: alert.ticker, source: src,
+          sources: [{ name: src, verificationScore: 70 }, { name: `ML ${alert.model || 'Ensemble'}`, verificationScore: 70 }],
+          eventType, horizon: 'INTRADAY', direction,
+          entryPrice: alert.price,
+          expectedMovePct: Math.max(0.5, Math.min(6, Math.abs(alert.changePercent) * 0.7 + 1.0)),
+          confidence: cal.confidence, rawConfidence: alert.confidence,
+          hypeScore: hype, verificationScore: 70,
+          reasons: [alert.detail, `ML up-prob ${alert.probability}%`],
+          risks: ['Intraday reversal risk'],
+          mode: 'ACTIONABLE', horizonMinutes: 120,
+        });
+      } catch { /* learning store optional */ }
+      console.log(`[RealtimeWatchdog] ${alert.trigger} ${job.ticker} ${direction} prob=${prob}% conf=${alert.confidence}`);
+    } else if (alert.trigger === 'NEWS') {
+      try {
+        await sendRealtimePredictionAlert({
+          ...alert,
+          detail: `[OFF-HOURS WATCH | NSE ${nseNow.session}] ${alert.detail} — next-session watch, not executable now`,
+          confidence: Math.min(alert.confidence, 60),
+        });
+      } catch (e) { console.warn('[RealtimeWatchdog] Telegram off-hours watch failed:', e); }
+      console.log(`[RealtimeWatchdog] off-hours NEWS watch alert sent ${job.ticker} ${direction} prob=${prob}%`);
+    } else {
+      console.log(`[RealtimeWatchdog] scored (off-hours, no trade alert) ${job.ticker} ${direction} prob=${prob}% conf=${alert.confidence}`);
+    }
   } catch (e) {
     console.warn(`[RealtimeWatchdog] prediction failed for ${job.ticker}: ${String(e).slice(0, 140)}`);
   }
@@ -274,7 +312,8 @@ export async function evaluateRealtimeMarket(): Promise<number> {
   if (evaluating) return 0;
   // Price/volume alerts are only meaningful while NSE is actually trading.
   // After 3:30 PM the "moves" are frozen-price noise — never alert then.
-  if (!getExchangeStatus('NSE').open) return 0;
+  const nse = getExchangeStatus('NSE');
+  if (!nse.open) return 0;
   evaluating = true;
   try {
     // Bound the per-ticker state map so a growing universe can't leak memory.
@@ -348,15 +387,13 @@ export async function evaluateRealtimeMarket(): Promise<number> {
  */
 export function queueNewsTrigger(ticker: string, headline: string): void {
   if (!isIndianTicker(ticker)) return;
-  // News-based trade alerts only make sense when the market is open or about
-  // to open. After-hours news is still analysed and shown on the dashboard,
-  // but we stop shouting BUY/SELL when nobody can trade.
+  // 24x7: always analyze/queue news impact for watchlist + next-session prep.
+  // Actionable BUY/SELL alerts are emitted only during NSE PRE/OPEN.
   const nse = getExchangeStatus('NSE');
-  if (nse.session !== 'OPEN' && nse.session !== 'PRE') {
-    console.log(`[RealtimeWatchdog] news suppressed for ${ticker} — market ${nse.session} (${nse.label})`);
-    return;
-  }
-  const now = Date.now();
+  const marketActionable = nse.session === 'OPEN' || nse.session === 'PRE';
+  if (!marketActionable) {
+    console.log(`[RealtimeWatchdog] news ingested for ${ticker} (off-hours watchlist only): ${nse.session}`);
+  }  const now = Date.now();
   const last = newsLocks.get(ticker) || 0;
   if (now - last < NEWS_COOLDOWN_MS) return;
   newsLocks.set(ticker, now);

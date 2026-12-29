@@ -266,8 +266,10 @@ async function callOpenAICompat(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    console.warn(`[${config.provider}] API ${res.status}: ${errText.slice(0, 300)}`);
-    return null;
+    // Throw instead of returning null: callLLM must see 429/5xx so it can record
+    // the rate limit and skip remaining keys of this provider instead of cycling
+    // through every key and logging "empty response" for each one.
+    throw new Error(`API ${res.status}: ${errText.slice(0, 300)}`);
   }
 
   const data = await res.json();
@@ -294,8 +296,10 @@ function shouldRetryAfterRateLimit(provider: string): { shouldRetry: boolean; wa
 function recordRateLimit(provider: string, retryAfterSeconds?: number) {
   const state = rateLimitState.get(provider) || { count: 0, resetAt: 0, backoffUntil: 0 };
   state.count++;
-  // Exponential backoff: 30s, 60s, 120s, 300s, max 600s
-  const backoffMs = Math.min(600000, 30000 * Math.pow(2, Math.min(state.count - 1, 4)));
+  // Exponential backoff: 30s, 60s, 120s, 300s, 600s — never shorter than the
+  // provider's explicit retry guidance (capped at 15 min).
+  const exponentialMs = Math.min(600000, 30000 * Math.pow(2, Math.min(state.count - 1, 4)));
+  const backoffMs = Math.min(900000, Math.max(exponentialMs, (retryAfterSeconds || 0) * 1000));
   state.backoffUntil = Date.now() + backoffMs;
   if (retryAfterSeconds) {
     state.resetAt = Date.now() + retryAfterSeconds * 1000;
@@ -313,6 +317,11 @@ function extractRetryAfter(errorText: string): number | undefined {
   // Try to extract Retry-After from error text
   const match = errorText.match(/Retry-After["\s:=]+(\d+)/i);
   if (match) return parseInt(match[1], 10);
+  // Groq/OpenAI error bodies include "Please try again in 6s" or "14m24s"
+  const wait = errorText.match(/try again in\s*(?:(\d+)\s*m)?\s*(\d+)\s*s/i);
+  if (wait) {
+    return (wait[1] ? parseInt(wait[1], 10) * 60 : 0) + parseInt(wait[2], 10);
+  }
   // Default to 60 seconds if we detect rate limiting but can't parse exact time
   if (errorText.includes('429') || errorText.includes('rate limit') || errorText.includes('Rate limit')) {
     return 60;
@@ -335,26 +344,23 @@ export async function callLLM(
 
   if (!chain.length) return { content: null, error: 'No LLM API key configured', provider: 'none' };
 
-  // Filter out rate-limited providers (unless all are rate-limited)
+  // Filter out rate-limited providers. If every provider is cooling down, fail
+  // fast instead of blocking the request for 30s and retrying keys that are
+  // still inside their backoff window.
   const availableChain = chain.filter(c => !isRateLimited(c.provider));
   if (availableChain.length === 0 && chain.length > 0) {
-    // All providers rate-limited, use the one with shortest backoff
     let minBackoff = Infinity;
-    let bestProvider = chain[0];
     for (const c of chain) {
       const { waitMs } = shouldRetryAfterRateLimit(c.provider);
-      if (waitMs < minBackoff) {
-        minBackoff = waitMs;
-        bestProvider = c;
-      }
+      if (waitMs < minBackoff) minBackoff = waitMs;
     }
-    console.warn(`[LLM] All providers rate-limited, waiting ${minBackoff / 1000}s before retry`);
-    await new Promise(r => setTimeout(r, Math.min(minBackoff, 30000)));
-    // Re-check after wait
-    const recheckChain = chain.filter(c => !isRateLimited(c.provider));
-    if (recheckChain.length > 0) {
-      chain = recheckChain;
-    }
+    const backoffSec = Number.isFinite(minBackoff) ? Math.round(minBackoff / 1000) : 0;
+    console.warn(`[LLM] All providers rate-limited, earliest retry in ${backoffSec}s`);
+    return {
+      content: null,
+      error: `All providers rate-limited (earliest retry in ${backoffSec}s)`,
+      provider: chain[0].provider,
+    };
   } else if (availableChain.length > 0) {
     chain = availableChain;
   }

@@ -44,6 +44,16 @@ export const INDIAN_MACRO_RSS_FEEDS: { url: string; source: string; skip: string
   // PRE-MARKET PREDICTIONS — Stocks to watch, brokerage calls, upgrades, downgrades
   { url: googleNewsIndiaRss('"stocks to watch" OR "stocks in news" OR "trade setup" India NSE when:12h'), source: 'Pre-Market Radar', skip: ['Google News'] },
   { url: googleNewsIndiaRss('"brokerage" OR "upgrade" OR "downgrade" OR "buy call" OR "target price" India NSE stock when:12h'), source: 'Brokerage Upgrades', skip: ['Google News'] },
+  // Additional independent Indian newsrooms (distinct source labels for reliability learning)
+  { url: googleNewsIndiaRss('site:livemint.com NSE OR Nifty OR Sensex OR earnings when:1d'), source: 'LiveMint', skip: ['Google News', 'Mint'] },
+  { url: googleNewsIndiaRss('site:business-standard.com markets OR NSE OR results when:1d'), source: 'Business Standard', skip: ['Google News'] },
+  { url: googleNewsIndiaRss('site:cnbctv18.com NSE OR stock OR Nifty when:1d'), source: 'CNBC TV18', skip: ['Google News'] },
+  // Official exchange filings via Google News (backup when native NSE APIs are blocked)
+  { url: googleNewsIndiaRss('site:nseindia.com OR site:bseindia.com announcement OR result OR order when:1d'), source: 'Exchange Filings Wire', skip: ['Google News'] },
+  // Explicit hype/sudden-move radar — measured separately for hype reliability learning
+  { url: googleNewsIndiaRss('"circuit limit" OR "multibagger" OR "surges" OR "sparks rally" OR "hits record high" India NSE stock when:12h'), source: 'India Hype Radar', skip: ['Google News'] },
+  // Institutional flows / FII-DII / block deals
+  { url: googleNewsIndiaRss('"FII" OR "DII" OR "block deal" OR "bulk deal" OR "institutional buying" NSE India when:1d'), source: 'Institutional Flows Wire', skip: ['Google News'] },
 ];
 
 /** Handles covered by ELITE_OFFICIAL_FEEDS (for docs / health). */

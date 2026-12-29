@@ -397,6 +397,15 @@ async function computeSelfAwarenessFromDb(): Promise<{ accuracy: number; score: 
 
 /** Full autonomous cycle — call from background engine on a timer. */
 export async function runAutonomousLearningCycle(): Promise<AutonomousCycleResult> {
+  // Only resolve/learn from real market closes or post-close window; never churn when NSE fully closed.
+  try {
+    const { getExchangeStatus } = await import('./exchangeHours');
+    const nse = getExchangeStatus('NSE');
+    if (!nse.open && nse.session !== 'POST') {
+      // allow a short post-close learning window handled by POST session; otherwise skip
+      return { resolved: 0, experienceAdded: 0, weightsAdjusted: 0, overallAccuracy: getEngineState().selfAwareness?.overallAccuracy || 0, totalExperience: 0 };
+    }
+  } catch { /* ignore */ }
   await hydrateServerKnowledgeFromCloud();
 
   const prices = parsePricesFromEngine();
@@ -410,6 +419,11 @@ export async function runAutonomousLearningCycle(): Promise<AutonomousCycleResul
   }
 
   const resolved = await resolveOpenPredictions(prices);
+  // Learn which alert sources/hype patterns actually produced real NSE moves.
+  try {
+    const { resolveDueAlerts } = await import('./alertIntelligence');
+    await resolveDueAlerts(ticker => prices[ticker] ?? prices[`${ticker}.NS`] ?? null);
+  } catch (e) { console.warn('[AlertLearning] resolve error:', e); }
   const experienceAdded = await ingestExperienceRecords();
   await updateStrategyPerformance();
   const weightsAdjusted = await evolveWeightsFromDb();

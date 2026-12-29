@@ -13,6 +13,13 @@ export async function runAIAnalysisCycle(
 ): Promise<AIStockAnalysisResult[]> {
   const now = Date.now();
   if (!force && now - lastAnalysisTime < ANALYSIS_COOLDOWN_MS) return [];
+  // Only produce fresh AI candidates when NSE is trading (or forced manual run).
+  if (!force) {
+    try {
+      const { getExchangeStatus } = await import('./exchangeHours');
+      if (!getExchangeStatus('NSE').open) return [];
+    } catch { /* ignore */ }
+  }
   lastAnalysisTime = now;
 
   const universe = getFullUniverse();
@@ -65,6 +72,25 @@ export async function runAIAnalysisCycle(
         if (r && r.direction !== 'NEUTRAL') {
           results.push(r);
           sendAICandidateAlert(r).catch(() => {});
+          try {
+            const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
+            const src = 'AI_LEARNING_ENGINE';
+            const horizon = type === 'LONG_TERM' ? 'LONG_TERM' : 'SWING';
+            const expPct = r.entryPrice > 0 ? Math.abs(r.targetPrice - r.entryPrice) / r.entryPrice * 100 : 1.5;
+            const cal = await calibrateConfidence(r.confidence, src, horizon, 55, `${src}|${type}`);
+            await recordAlert({
+              tickers: [r.ticker], primaryTicker: r.ticker, source: src,
+              sources: [{ name: 'AI Learning Engine', verificationScore: 70 }, { name: 'Technical/ML Ensemble', verificationScore: 65 }],
+              eventType: `AI_${type}`, horizon, direction: r.direction as 'BULLISH' | 'BEARISH' | 'NEUTRAL',
+              entryPrice: r.entryPrice, expectedMovePct: expPct,
+              confidence: cal.confidence, rawConfidence: r.confidence,
+              hypeScore: 55, verificationScore: 65,
+              reasons: r.reasoning.slice(0, 4),
+              risks: ['AI candidate — confirm with live NSE volume'],
+              mode: 'ACTIONABLE',
+              horizonMinutes: horizon === 'LONG_TERM' ? 10080 : 2880,
+            });
+          } catch { /* learning store optional */ }
         }
       } catch { /* individual stock analysis failure is non-fatal */ }
       await new Promise(r => setTimeout(r, 600));

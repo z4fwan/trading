@@ -599,7 +599,7 @@ export async function runPostMarketReview(force = false): Promise<string | null>
     lessons,
   });
   const to = process.env.ANNUAL_REPORT_EMAIL || process.env.ADMIN_EMAIL || 'zn4.editz@gmail.com';
-  let email = { ok: false, error: 'not attempted' };
+  let email: { ok: boolean; error?: string | undefined } = { ok: false, error: 'not attempted' };
   for (let attempt = 1; attempt <= 2; attempt++) {
     email = await sendEmailSmtp(to, `Quantum Alpha — Post-Market Review ${todayLabel()}`, html);
     if (email.ok) {

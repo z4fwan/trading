@@ -160,24 +160,22 @@ export function computeOvernightGap(openPrice: number, prevClose: number): numbe
 }
 
 export function interpretOvernightGap(gapPercent: number): { signal: TradingSignal; impact: string } {
-  if (gapPercent > 1.5) return {
-    signal: { type: 'SELL', session: 'OPENING', reason: `Gap-up >1.5% — frequent gap-fill pattern, wait for pullback`, confidence: 55, direction: 'BEARISH' },
-    impact: 'Strong gap-up — potential exhaustion',
-  };
-  if (gapPercent > 0.5) return {
-    signal: { type: 'BUY', session: 'OPENING', reason: `Moderate gap-up — bullish momentum continuation likely`, confidence: 50, direction: 'BULLISH' },
-    impact: 'Mild gap-up — positive sentiment',
-  };
-  if (gapPercent < -1.5) return {
-    signal: { type: 'BUY', session: 'OPENING', reason: `Gap-down >1.5% — oversold bounce candidate`, confidence: 55, direction: 'BULLISH' },
-    impact: 'Strong gap-down — potential reversal',
-  };
-  if (gapPercent < -0.5) return {
-    signal: { type: 'SELL', session: 'OPENING', reason: `Moderate gap-down — bearish momentum likely persists`, confidence: 50, direction: 'BEARISH' },
-    impact: 'Mild gap-down — negative sentiment',
-  };
+  const abs = Math.abs(gapPercent);
+  if (abs < 0.5) {
+    return {
+      signal: { type: 'HOLD', session: 'OPENING', reason: `Flat open (${gapPercent.toFixed(2)}%) ? follow live price action.`, confidence: 0, direction: 'NEUTRAL' },
+      impact: 'Flat open ? neutral',
+    };
+  }
+  const dir = gapPercent > 0 ? 'up' : 'down';
   return {
-    signal: { type: 'HOLD', session: 'OPENING', reason: `Flat open — no gap, follow price action from first candle`, confidence: 40, direction: 'NEUTRAL' },
-    impact: 'Flat open — neutral',
+    signal: {
+      type: 'HOLD',
+      session: 'OPENING',
+      reason: `Gap ${dir} ${abs.toFixed(2)}% ? gap is context, not a trade signal; confirm with live NSE volume/price action.`,
+      confidence: 0,
+      direction: 'NEUTRAL',
+    },
+    impact: `Gap ${dir} ? needs confirmation`,
   };
 }

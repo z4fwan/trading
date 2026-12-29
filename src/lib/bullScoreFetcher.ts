@@ -32,6 +32,7 @@ export interface BullScoreCall {
   analyst: string;
   ageLabel: string;             // "2 mins ago" etc.
   ageMinutes: number;           // parsed estimate, -1 if unknown
+  paper: boolean;               // true when site labels it "PAPER" (hypothetical)
 }
 
 // Cache the fetch so the 15-min scanner, sentiment pillar, and background
@@ -103,23 +104,38 @@ function parseCard(card: string): BullScoreCall | null {
   const current = toNumber(card.match(/Current<\/span>.*?<span[^>]*>([^<]+)<\/span>/)?.[1] || '0');
   const stopLoss = toNumber(card.match(/Stop Loss<\/span><span[^>]*>([^<]+)<\/span>/)?.[1] || '0');
 
-  // Targets are the chips inside the "Targets" block. Preserve source order:
-  // BUY lists nearest target first, SELL lists nearest (highest) target first.
+  // Target chips read "T1: ₹830" after hydration comments are stripped.
+  // Parse ONLY the rupee amount — toNumber("T1: ₹830") would wrongly give 1830.
   const targetsBlock = card.match(/>Targets<\/p>([\s\S]*?)<\/div>/)?.[1] || '';
-  const targets = [...targetsBlock.matchAll(/text-primary">([^<]+)<\/span>/g)]
+  const targets = [...targetsBlock.matchAll(/text-primary">[^<]*₹\s*([\d,]+(?:\.\d+)?)/g)]
     .map(m => toNumber(m[1]))
     .filter(n => n > 0);
 
-  const analyst = card.match(/<span class="text-sm text-foreground">([^<]+)<\/span>/)?.[1]?.trim() || 'BullScore Analyst';
+  // Sanity check: a BUY call cannot have targets below entry (or stop above
+  // entry), and a SELL call cannot have targets above entry. Reject malformed
+  // cards instead of sending contradictory signals to Telegram.
+  if (entry <= 0 || stopLoss <= 0 || targets.length === 0) return null;
+  const consistent = direction === 'BUY'
+    ? stopLoss < entry && targets.every(t => t > entry)
+    : stopLoss > entry && targets.every(t => t < entry);
+  if (!consistent) {
+    console.warn(`[BullScore] Rejected inconsistent ${direction} card for ${displayName} (entry ${entry}, SL ${stopLoss}, targets ${targets.join('/')})`);
+    return null;
+  }
+
+  const analyst = card.match(/<span class="truncate text-sm text-foreground">([^<]+)<\/span>/)?.[1]?.trim()
+    || card.match(/<span class="text-sm text-foreground">([^<]+)<\/span>/)?.[1]?.trim()
+    || 'BullScore Analyst';
   const ageLabel = card.match(/(\d+\s*(?:min|hr|hour|day)s?\s+ago|just now)/i)?.[1]?.toLowerCase() || '';
   const ageMinutes = ageLabel ? parseAgeLabel(ageLabel) : -1;
+  const paper = /\bPAPER\b/i.test(card);
   const changePercent = entry > 0 ? ((current - entry) / entry) * 100 : 0;
 
   return {
     ticker: normalizeBullTicker(displayName),
     displayName,
     direction,
-    status,
+    status: paper ? `PAPER ${status}` : status,
     entry,
     current,
     changePercent: parseFloat(changePercent.toFixed(2)),
@@ -128,6 +144,7 @@ function parseCard(card: string): BullScoreCall | null {
     analyst,
     ageLabel,
     ageMinutes,
+    paper,
   };
 }
 
@@ -167,14 +184,27 @@ export async function fetchBullScoreCalls(): Promise<BullScoreCall[]> {
  */
 export async function fetchBullScoreLiveCalls(): Promise<ClassifiedNewsItem[]> {
   const calls = await fetchBullScoreCalls();
-  return calls.map((c): ClassifiedNewsItem => ({
-    headline: `Top Analyst Call: ${c.direction} ${c.displayName} Entry ₹${c.entry} Targets ₹${c.targets.join('/')}`,
-    source: 'BullScore.in (Verified Analyst)',
-    tickers: [c.ticker],
-    region: 'INDIAN',
-    sentiment: c.direction === 'BUY' ? 'BULLISH' : 'BEARISH',
-    impactScore: 95,
-    llmEventType: 'ANALYST_UPGRADE',
-    llmExpectedMovementPct: '2.5%',
-  } as ClassifiedNewsItem));
+  return calls.map((c): ClassifiedNewsItem => {
+    const expectedPct = c.entry > 0
+      ? Math.abs(c.targets[0] - c.entry) / c.entry * 100
+      : 0;
+    const stopPct = c.entry > 0
+      ? Math.abs(c.stopLoss - c.entry) / c.entry * 100
+      : 0;
+    return {
+      headline: `${c.paper ? 'Paper' : 'Live'} Analyst Call: ${c.direction} ${c.displayName} Entry ₹${c.entry} T1 ₹${c.targets[0]} Stop ₹${c.stopLoss} (${c.analyst})`,
+      source: c.paper ? 'BullScore.in (Paper Call)' : 'BullScore.in (Verified Analyst)',
+      tickers: [c.ticker],
+      region: 'INDIAN',
+      sentiment: c.direction === 'BUY' ? 'BULLISH' : 'BEARISH',
+      impactScore: c.paper ? 72 : 88,
+      llmEventType: c.direction === 'BUY' ? 'ANALYST_BUY_CALL' : 'ANALYST_SELL_CALL',
+      llmExpectedMovementPct: `${expectedPct.toFixed(1)}%`,
+      llmReasoning: `Nearest target ₹${c.targets[0]} (${expectedPct.toFixed(1)}% from entry), stop ₹${c.stopLoss} (${stopPct.toFixed(1)}% risk)${c.paper ? '; site labels this a hypothetical paper trade' : ''}`,
+      verificationScore: c.paper ? 45 : 75,
+      id: `bullscore-${c.ticker}-${c.direction}-${c.entry}`,
+      timestamp: Date.now(),
+      summary: `${c.direction} ${c.displayName} at ₹${c.entry}, T1 ₹${c.targets[0]}, stop ₹${c.stopLoss}`,
+    } as ClassifiedNewsItem;
+  });
 }

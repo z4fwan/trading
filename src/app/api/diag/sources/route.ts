@@ -62,7 +62,7 @@ export async function GET() {
   });
 
   // 6) Child engine's live quote payload (streamed from the worker via IPC)
-  const qp = (globalThis as Record<string, string>).__quotesPayload;
+  const qp = (globalThis as unknown as Record<string, string>).__quotesPayload;
   if (qp && typeof qp === 'string') {
     try {
       const d = JSON.parse(qp);

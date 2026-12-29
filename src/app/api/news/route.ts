@@ -1,4 +1,4 @@
-import { getEngineState, markNewsCycle, markMacroShock, type ClassifiedNewsItem } from '@/lib/engineState';
+import { getEffectiveEngineState, getEngineState, markNewsCycle, markMacroShock, type ClassifiedNewsItem } from '@/lib/engineState';
 import { fetchClassifiedNews } from '@/lib/newsFetcher';
 import { processNewsPipeline, isMacroShockFresh } from '@/lib/llmNewsPipeline';
 import { ensureBackgroundEngine } from '@/lib/ensureEngine';
@@ -15,7 +15,10 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 export const runtime = 'nodejs';
 
-const STALE_NEWS_MS = 30_000;
+// The background engine refreshes news every 60s, so a 30s threshold caused
+// /api/news to re-run the full fetch/enrichment pipeline on roughly half of all
+// requests (especially under CUSTOM_SERVER where the worker owns the cycle).
+const STALE_NEWS_MS = 90_000;
 let inflightNews: Promise<ClassifiedNewsItem[]> | null = null;
 
 function getHoldingPeriod(eventType: string): string {
@@ -128,12 +131,44 @@ let lastPriceMap: Record<string, number> = {};
 let lastPriceFetch = 0;
 const PRICE_CACHE_TTL = 120_000; // 2 min
 
+// Prefer prices from the live quote payload (streamed every 500ms by the worker)
+// over serial Yahoo Finance quote requests, which could take >12s on cold boot.
+function livePriceMap(tickers: string[]): Record<string, number> {
+  const g = globalThis as unknown as Record<string, string | undefined>;
+  const payload = g.__quotesPayload || getEngineState().quotesPayload;
+  if (!payload) return {};
+  try {
+    const data = JSON.parse(payload) as { stocks?: Record<string, { price?: number }> };
+    const stocks = data.stocks || {};
+    const out: Record<string, number> = {};
+    for (const t of tickers) {
+      const entry = stocks[t] || stocks[`${t}.NS`] || stocks[tickerToYahoo(t)];
+      if (entry?.price && entry.price > 0) out[t] = entry.price;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 async function getCachedPriceMap(tickers: string[]): Promise<Record<string, number>> {
   if (tickers.length === 0) return {};
+  const live = livePriceMap(tickers);
+  if (Object.keys(live).length > 0) {
+    lastPriceMap = { ...lastPriceMap, ...live };
+    lastPriceFetch = Date.now();
+    const missing = tickers.filter(t => !lastPriceMap[t]);
+    // Bound the Yahoo fallback for symbols outside the live quote universe.
+    if (missing.length > 0) {
+      const fresh = await fetchPricesForTickers(missing.slice(0, 24));
+      if (Object.keys(fresh).length > 0) lastPriceMap = { ...lastPriceMap, ...fresh };
+    }
+    return lastPriceMap;
+  }
   if (Date.now() - lastPriceFetch < PRICE_CACHE_TTL && Object.keys(lastPriceMap).length > 0) {
     return lastPriceMap;
   }
-  const fresh = await fetchPricesForTickers(tickers);
+  const fresh = await fetchPricesForTickers(tickers.slice(0, 40));
   if (Object.keys(fresh).length > 0) {
     lastPriceMap = { ...lastPriceMap, ...fresh };
     lastPriceFetch = Date.now();
@@ -189,7 +224,7 @@ export async function GET(req: Request) {
   ensureBackgroundEngine();
   const url = req ? new URL(req.url) : null;
   const forceRefresh = url?.searchParams.get('refresh') === 'true';
-  const engine = getEngineState();
+  const engine = getEffectiveEngineState().engine;
   const age = engine.lastNewsCycle ? Date.now() - engine.lastNewsCycle : Infinity;
 
   if (!forceRefresh && engine.newsItems.length > 0 && age < STALE_NEWS_MS) {
@@ -217,7 +252,7 @@ export async function GET(req: Request) {
       })().finally(() => { inflightNews = null; });
     }
     const fresh = await inflightNews;
-    const updated = getEngineState();
+    const updated = getEffectiveEngineState().engine;
     if (fresh.length > 0) {
       const merged = mergePersistedHighImpact(fresh);
       return newsResponse(updated, merged, false, true);

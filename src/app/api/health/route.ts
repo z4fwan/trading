@@ -1,5 +1,5 @@
 import { envHealthy } from '@/lib/env';
-import { getEngineState } from '@/lib/engineState';
+import { getEffectiveEngineState, getEngineState } from '@/lib/engineState';
 import { ensureBackgroundEngine } from '@/lib/ensureEngine';
 import { getQuoteCacheStats } from '@/lib/quoteFetcher';
 import { getServiceClient } from '@/lib/supabase';
@@ -33,7 +33,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 function childQuoteStats(): { pricedStocks: number; indianPriced: string } | null {
-  const raw = (globalThis as Record<string, string>).__quotesPayload;
+  const raw = (globalThis as unknown as Record<string, string>).__quotesPayload;
   if (!raw || typeof raw !== 'string') return null;
   try {
     const parsed = JSON.parse(raw);
@@ -49,26 +49,15 @@ function childQuoteStats(): { pricedStocks: number; indianPriced: string } | nul
 export async function GET() {
   ensureBackgroundEngine();
   const now = Date.now();
-  let engine = getEngineState();
-
   // Keep wake telemetry from the main process (the child payload would reset it to 0).
-  const localWake = { count: engine.wakeCount, at: engine.lastWakeAt, source: engine.lastWakeSource };
+  const local = getEngineState();
+  const localWake = { count: local.wakeCount, at: local.lastWakeAt, source: local.lastWakeSource };
 
-  // When running under server.js (CUSTOM_SERVER), the worker runs in a child process.
-  // Its state is streamed via IPC into global.__enginePayload as a JSON string.
-  // Merge that into the local state so the API reflects the real engine.
-  if (process.env.CUSTOM_SERVER === 'true') {
-    const remote = (globalThis as Record<string, string>).__enginePayload;
-    if (remote && typeof remote === 'string' && remote.length > 2) {
-      try {
-        const parsed = JSON.parse(remote);
-        engine = { ...engine, ...parsed } as typeof engine;
-        engine.wakeCount = localWake.count;
-        engine.lastWakeAt = localWake.at;
-        engine.lastWakeSource = localWake.source;
-      } catch { /* ignore parse errors */ }
-    }
-  }
+  // Under server.js (CUSTOM_SERVER) the worker streams live state via IPC.
+  const engine = getEffectiveEngineState().engine;
+  engine.wakeCount = localWake.count;
+  engine.lastWakeAt = localWake.at;
+  engine.lastWakeSource = localWake.source;
 
   const uptime = process.uptime();
   const quoteAge = engine.lastQuote ? now - engine.lastQuote : -1;
@@ -90,7 +79,7 @@ export async function GET() {
   return Response.json({
     status: healthy ? 'healthy' : 'degraded',
     version: '3.0.0',
-    platform: process.env.RENDER ? 'render' : process.env.VERCEL ? 'vercel' : 'unknown',
+    platform: process.env.RENDER === 'true' ? 'render' : process.env.VERCEL === 'true' || process.env.VERCEL === '1' ? 'vercel' : 'local',
     uptime,
     uptimeHuman: `${Math.floor(uptime / 86400)}d ${Math.floor((uptime % 86400) / 3600)}h ${Math.floor((uptime % 3600) / 60)}m`,
     timestamp: now,

@@ -105,7 +105,7 @@ export async function fetchRawFundamentals(inputTicker: string): Promise<RawFund
     // Live price via the spark feed (reliable from Render), plus the
     // quoteSummary for deep fundamentals (crumb-gated; may fail on Render).
     const sparkPrice = (await fetchSparkPrices([yahooSym]))[yahooSym];
-    const quote = sparkPrice ? { regularMarketPrice: sparkPrice } : null;
+    const quote = sparkPrice ? ({ regularMarketPrice: sparkPrice } as Record<string, unknown>) : null;
     const summary = await yf().quoteSummary(yahooSym, {
       modules: [
         'summaryDetail',

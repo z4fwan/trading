@@ -256,8 +256,8 @@ function getDayOfWeek(): number {
 async function gatherDailyObservation(ticker: string, scoreAtScan: number): Promise<DailyObservation> {
   const today = istTodayKey();
   let cmp: number | null = null;
-  let change: number | null = null;
-  let volume: number | null = null;
+  const change: number | null = null;
+  const volume: number | null = null;
 
   // Get live price from cache
   try {
@@ -761,6 +761,44 @@ export async function runLongTermStockPicker(): Promise<{
     } catch (e) {
       console.warn(`[LongTermPicker] Email failed: ${e}`);
     }
+
+    // 4b. Detailed Telegram long-term thesis alerts (top 3, calibrated + recorded).
+    try {
+      const { buildDetailedAlert } = await import('./detailedAlertBuilder');
+      const { sendTelegramMessage } = await import('./newsTelegram');
+      for (const p of topPicks.slice(0, 3)) {
+        const reasons = [
+          `Week-studied (${p.observations.length} days) | Growth ${p.growthScore} / Value ${p.valueScore} / Quality ${p.qualityScore} | Total ${p.totalScore}`,
+          ...(p.deepAnalysis ? [p.deepAnalysis.slice(0, 220)] : []),
+          ...(p.entrySuggestion ? [`Entry: ${p.entrySuggestion}`] : []),
+        ].filter(Boolean);
+        const built = await buildDetailedAlert({
+          headline: `Friday Long-Term Pick: ${p.name} (${p.ticker}) — ${p.sector || 'NSE'}`,
+          summary: p.weeklySummary,
+          tickers: [p.ticker],
+          name: p.name,
+          source: 'LONG_TERM_WEEKLY_STUDY',
+          sources: [
+            { name: 'NSE/BSE Fundamentals', verificationScore: 85 },
+            { name: '5-Day Study Engine', verificationScore: 75 },
+            { name: 'LLM Deep Analysis', verificationScore: 65 },
+          ],
+          eventType: 'LONG_TERM_FUNDAMENTAL',
+          horizon: 'LONG_TERM',
+          direction: 'BULLISH',
+          expectedMovePct: 6 + Math.min(9, p.totalScore / 12),
+          rawConfidence: 55 + Math.min(25, p.totalScore / 4),
+          verificationScore: 80,
+          alertKind: 'LONG_TERM',
+          reasons,
+          risks: [p.riskFactors || 'Fundamental theses require sustained execution and market conditions', 'Not an intraday trade'],
+          sentimentHint: 'BULLISH',
+          horizonMinutes: 20160, // 2 weeks
+        });
+        if (built) await sendTelegramMessage(`📈 <b>LONG-TERM RESEARCH</b>\n${built.text}`);
+      }
+      console.log(`[LongTermPicker] Telegram detailed long-term alerts sent: ${Math.min(3, topPicks.length)}`);
+    } catch (e) { console.warn(`[LongTermPicker] Telegram alert failed: ${e}`); }
 
     // 5. Log to Supabase
     try {

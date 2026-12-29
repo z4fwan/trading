@@ -323,7 +323,7 @@ export async function runAutoIntradayScan(force: boolean = false): Promise<void>
     if (activeTickerSet.has(s.ticker)) continue;
     try {
       const enhancedCtx = `${marketCtxStr} ${s.smcStr ? '\nSMC FOOTPRINT: ' + s.smcStr : ''}`;
-      let r = await analyzeStockWithEnsembleAI(s.ticker, s.name, s.price, s.changePercent, s.volume, s.ta, 'INTRADAY', enhancedCtx);
+      const r = await analyzeStockWithEnsembleAI(s.ticker, s.name, s.price, s.changePercent, s.volume, s.ta, 'INTRADAY', enhancedCtx);
 
       // ONLY the real LLM ensemble counts. The Python ML / local-momentum
       // fallbacks are noisy heuristics, never accurate enough to alert on —
@@ -411,6 +411,33 @@ export async function runAutoIntradayScan(force: boolean = false): Promise<void>
       predictedReturnPct: call.predictedReturnPct, riskReward: call.riskReward,
       reasoning: call.reasoning, keyFactors: call.keyFactors,
     }).catch(() => {});
+    // Track outcome + exact hit time on live NSE prices for learning.
+    try {
+      const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
+      const source = 'AUTO_INTRADAY_SCANNER';
+      const cal = await calibrateConfidence(call.confidence, source, 'INTRADAY', 60, `${source}|INTRADAY_MOMENTUM`);
+      await recordAlert({
+        tickers: [call.ticker], primaryTicker: call.ticker, source,
+        sources: [
+          { name: 'Live NSE Quote/Volume', verificationScore: 80 },
+          { name: 'Technical Patterns', verificationScore: 65 },
+          { name: 'AI Reasoning', verificationScore: 60 },
+        ],
+        eventType: 'INTRADAY_MOMENTUM',
+        horizon: 'INTRADAY',
+        direction: call.direction,
+        entryPrice: call.currentPrice || call.entryPrice,
+        expectedMovePct: Math.max(0.4, Math.abs(call.predictedReturnPct)),
+        confidence: cal.confidence,
+        rawConfidence: call.confidence,
+        hypeScore: 60,
+        verificationScore: 70,
+        reasons: [...call.reasoning.slice(0, 3), ...call.keyFactors.slice(0, 2)],
+        risks: ['Intraday reversal risk — honour stop loss'],
+        mode: 'ACTIONABLE',
+        horizonMinutes: 120,
+      });
+    } catch { /* learning store optional */ }
   }
 
   const totalTrades = selected.length;

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { markWake, getEngineState } from '@/lib/engineState';
+import { getEffectiveEngineState, markWake } from '@/lib/engineState';
 import { sendTelegramMessage } from '@/lib/newsTelegram';
 
 export const dynamic = 'force-dynamic';
@@ -38,14 +38,7 @@ const dedupe = new Set<string>();
 
 /** Under CUSTOM_SERVER the engine runs in a child process; its state arrives via IPC as __enginePayload. */
 function readEngineState() {
-  let engine = getEngineState();
-  if (process.env.CUSTOM_SERVER === 'true') {
-    const remote = (globalThis as Record<string, unknown>).__enginePayload;
-    if (remote && typeof remote === 'string' && remote.length > 2) {
-      try { engine = { ...engine, ...JSON.parse(remote) }; } catch { /* ignore */ }
-    }
-  }
-  return engine;
+  return getEffectiveEngineState().engine;
 }
 
 /** Give the freshly-booted worker time to stream a payload that says it is running. */
