@@ -390,9 +390,10 @@ async function runSpotGrowthScan(): Promise<void> {
   const nse = getExchangeStatus('NSE');
   if (!nse.open) return;
   const now = Date.now();
-  if (now - lastSpotGrowthAlert < 5 * 60 * 1000) return;
+  if (now - lastSpotGrowthAlert < 4 * 60 * 1000) return;
 
   const quotes = getAllCachedQuotes();
+  const { quantumScoreSignal } = await import('./quantumSignalEngine');
   const movers = Object.entries(quotes)
     .map(([sym, q]) => {
       const ticker = sym.replace(/\.NS$|\.BO$/i, '').toUpperCase();
@@ -403,66 +404,81 @@ async function runSpotGrowthScan(): Promise<void> {
       const high = q?.high ?? 0;
       const low = q?.low ?? 0;
       const open = q?.open ?? 0;
-      const rangePos = high > low ? ((price - low) / (high - low)) * 100 : 0;
-      const volScore = volume >= 500000 ? 2 : volume >= 100000 ? 1 : 0;
-      const momentumScore = changePercent + (rangePos >= 70 ? 0.6 : 0) + volScore;
-      return { ticker, sym, q, price, changePercent, volume, prevClose, high, low, open, rangePos, momentumScore };
+      const rangePos = high > low ? ((price - low) / (high - low)) * 100 : 50;
+      const volRatio = volume >= 500000 ? 3 : volume >= 100000 ? 2 : volume >= 30000 ? 1.2 : 0.7;
+      const gap = open && prevClose ? ((open - prevClose) / prevClose) * 100 : 0;
+      const preBreakout = changePercent >= 0.6 && changePercent < 1.2 && (rangePos >= 72 || volRatio >= 2);
+      const quantum = quantumScoreSignal({
+        momentumPct: changePercent,
+        volumeRatio: volRatio,
+        rangePosition: rangePos,
+        trendAlign: changePercent > 0 ? 0.7 : -0.7,
+        mlEdge: Math.min(1, Math.abs(changePercent) / 5),
+        newsSentiment: 0,
+        spreadRisk: 0.15,
+        regimeRisk: 0.2,
+        learnedReliability: 0.5,
+      });
+      const momentumScore = changePercent + (rangePos >= 70 ? 0.8 : 0) + (volRatio >= 2 ? 1 : 0) + (quantum.score - 50) / 25;
+      return { ticker, sym, q, price, changePercent, volume, prevClose, high, low, open, rangePos, gap, volRatio, momentumScore, quantum, preBreakout };
     })
     .filter(m =>
       isIndianTicker(m.ticker) &&
       m.price >= 20 &&
       m.price <= 50000 &&
-      m.changePercent >= 1.2 &&
-      m.volume >= 50000 &&
       !m.q?.frozen &&
-      m.rangePos >= 55
+      m.volume >= 30000 &&
+      (m.changePercent >= 1.0 || m.preBreakout) &&
+      m.rangePos >= 55 &&
+      m.quantum.verdict !== 'SKIP'
     )
-    .sort((a, b) => b.momentumScore - a.momentumScore);
+    .sort((a, b) => b.quantum.score - a.quantum.score || b.momentumScore - a.momentumScore);
 
   const picks: typeof movers = [];
   for (const m of movers) {
     const last = spotGrowthSeen.get(m.ticker) || 0;
-    if (now - last < 20 * 60 * 1000) continue; // per-ticker cooldown
+    if (now - last < 15 * 60 * 1000) continue; // per-ticker cooldown
     picks.push(m);
-    if (picks.length >= 5) break;
+    if (picks.length >= 6) break;
   }
   if (picks.length === 0) return;
 
   lastSpotGrowthAlert = now;
   const ist = new Date(now).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-  let text = `⚡ <b>LIVE SPOT GROWTH / MOMENTUM (NSE)</b> — ${ist} IST\n`;
-  text += `Real-time movers from live NSE quotes (not advice). Buy only on confirmation + risk control.\n`;
+  let text = `⚡ <b>LIVE SPOT GROWTH / PRE-MOMENTUM (NSE)</b> — ${ist} IST\n`;
+  text += `Quantum-inspired ranking (real NSE quote+volume+range). Not advice; use confirmation + stop-loss.\n`;
 
   for (let i = 0; i < picks.length; i++) {
     const p = picks[i];
     spotGrowthSeen.set(p.ticker, now);
     const entry = p.price;
-    const target = +(entry * 1.012).toFixed(2); // conservative intraday target
-    const stop = +(entry * 0.994).toFixed(2);
-    const gap = p.open && p.prevClose ? ((p.open - p.prevClose) / p.prevClose) * 100 : null;
+    const target = +(entry * (p.preBreakout ? 1.010 : 1.014)).toFixed(2);
+    const stop = +(entry * (p.preBreakout ? 0.995 : 0.993)).toFixed(2);
     const reasonParts = [
-      `+${p.changePercent.toFixed(2)}% live`,
+      `${p.changePercent >= 0 ? '+' : ''}${p.changePercent.toFixed(2)}% live`,
       p.volume ? `vol ${p.volume.toLocaleString('en-IN')}` : '',
-      p.rangePos ? `near ${p.rangePos.toFixed(0)}% of day range` : '',
-      gap != null ? `gap ${gap >= 0 ? '+' : ''}${gap.toFixed(2)}%` : '',
+      `range ${p.rangePos.toFixed(0)}%`,
+      p.gap ? `gap ${p.gap >= 0 ? '+' : ''}${p.gap.toFixed(2)}%` : '',
+      `quantum ${p.quantum.score}/100${p.quantum.factors.length ? ` (${p.quantum.factors.slice(0, 3).join(', ')})` : ''}`,
+      p.preBreakout ? 'early breakout setup' : 'momentum confirmed',
     ].filter(Boolean);
     text += `\n${i + 1}. <b>${p.ticker}</b> ₹${entry.toFixed(2)} (${p.changePercent >= 0 ? '+' : ''}${p.changePercent.toFixed(2)}%)\n`;
     text += `   Why: ${reasonParts.join(' | ')}\n`;
     text += `   Plan: Entry ₹${entry.toFixed(2)} → Target ₹${target.toFixed(2)} | Stop ₹${stop.toFixed(2)}\n`;
-    text += `   #${p.ticker} #MOMENTUM #INTRADAY`;
+    text += `   #${p.ticker} #${p.preBreakout ? 'PREMOMENTUM' : 'MOMENTUM'} #INTRADAY`;
 
     // Record for learning (live price only; resolved later by alert intelligence).
     try {
       const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
-      const rawConf = Math.min(78, 48 + p.changePercent * 4 + (p.volume >= 500000 ? 8 : p.volume >= 100000 ? 4 : 0));
+      const rawConf = Math.min(82, 46 + p.changePercent * 4 + (p.volume >= 500000 ? 8 : p.volume >= 100000 ? 4 : 0) + (p.quantum.score - 50) * 0.2);
       const cal = await calibrateConfidence(rawConf, 'SPOT_GROWTH', 'INTRADAY', 60, 'SPOT_GROWTH|LIVE_MOMENTUM');
       await recordAlert({
         tickers: [p.ticker], primaryTicker: p.ticker, source: 'SPOT_GROWTH',
-        sources: [{ name: 'Live NSE Quote/Volume', verificationScore: 80 }],
-        eventType: 'LIVE_MOMENTUM', horizon: 'INTRADAY', direction: 'BULLISH',
-        entryPrice: entry, expectedMovePct: 1.2,
-        confidence: cal.confidence, rawConfidence: rawConf,
-        hypeScore: 60, verificationScore: 80,
+        sources: [{ name: 'Live NSE Quote/Volume', verificationScore: 80 }, { name: 'Quantum Signal Engine', verificationScore: 70 }],
+        eventType: p.preBreakout ? 'PRE_MOMENTUM' : 'LIVE_MOMENTUM', horizon: 'INTRADAY', direction: 'BULLISH',
+        entryPrice: entry, expectedMovePct: p.preBreakout ? 1.0 : 1.4,
+        confidence: cal.confidence, rawConfidence: Math.round(rawConf),
+        hypeScore: 60, verificationScore: 78,
         reasons: reasonParts,
         risks: ['Momentum can fade; use stop-loss', 'Avoid late chase after extended spike'],
         mode: 'ACTIONABLE', horizonMinutes: 90,
@@ -470,7 +486,7 @@ async function runSpotGrowthScan(): Promise<void> {
     } catch { /* optional */ }
   }
 
-  text += `\n\n<i>Evidence: live quote cache (NSE). Outcomes are tracked for learning; no guaranteed returns.</i>`;
+  text += `\n\n<i>Evidence: live NSE quote cache + quantum-inspired ranker. Outcomes tracked for learning; no guaranteed returns.</i>`;
   try {
     await sendTelegramMessage(text);
     log(`Spot growth alert sent: ${picks.map(p => p.ticker).join(', ')}`);

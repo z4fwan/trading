@@ -16,10 +16,11 @@ import { sendRealtimePredictionAlert } from './telegramBot';
 import { buildCandleHistory, calculateIndicators, generatePrediction } from './technicalAnalysis';
 import type { OHLC } from './technicalAnalysis';
 import { getExchangeStatus } from './exchangeHours';
+import { quantumScoreSignal } from './quantumSignalEngine';
 
 const yf = new YahooFinance({ suppressNotices: ['yahooSurvey'], validation: { logErrors: false } });
 
-export type RealtimeTriggerType = 'TICK_SPIKE' | 'MOMENTUM_BURST' | 'VOLUME_SURGE' | 'DAY_BREAKOUT' | 'NEWS';
+export type RealtimeTriggerType = 'TICK_SPIKE' | 'MOMENTUM_BURST' | 'VOLUME_SURGE' | 'DAY_BREAKOUT' | 'EARLY_BREAKOUT' | 'NEWS';
 
 export interface RealtimeAlert {
   id: string;
@@ -39,19 +40,20 @@ export interface RealtimeAlert {
 }
 
 // --- Thresholds (ms-level reaction tuning) ---
-const TICK_MOVE_PCT = 0.6;          // |move| within one quote tick
+const TICK_MOVE_PCT = 0.45;         // early tick move (pre-momentum)
 const MOMENTUM_WINDOW_MS = 180_000; // 3 minute burst window
-const MOMENTUM_MOVE_PCT = 1.8;      // cumulative move over the window
-const VOLUME_SURGE_RATIO = 2.5;     // volume vs rolling average
+const MOMENTUM_MOVE_PCT = 1.2;      // cumulative move over the window (catch earlier)
+const VOLUME_SURGE_RATIO = 2.0;     // volume vs rolling average
 const MIN_VOLUME = 30_000;          // minimum liquidity to avoid penny noise
-const DAY_MOVE_PCT = 3.0;           // intraday cumulative move
-const COOLDOWN_MS = 15 * 60_000;    // per-ticker alert cooldown
-const NEWS_COOLDOWN_MS = 10 * 60_000;
-const MIN_PROB_DELTA = 18;           // |ML prob - 50| >= 18 (68% / 32%) to alert — accuracy floor
+const DAY_MOVE_PCT = 2.0;           // intraday cumulative move (earlier alert)
+const EARLY_BREAKOUT_PCT = 0.8;     // small price move but strong setup
+const COOLDOWN_MS = 12 * 60_000;    // per-ticker alert cooldown
+const NEWS_COOLDOWN_MS = 8 * 60_000;
+const MIN_PROB_DELTA = 16;           // allow slightly earlier ML edge (still filtered by quantum+TA gates)
 const MIN_ALERT_CONFIDENCE = 50;     // derived confidence below this never reaches Telegram
-const MAX_CONCURRENT = 2;           // parallel /predict calls
-const MAX_QUEUE = 20;
-const MAX_ALERTS = 50;
+const MAX_CONCURRENT = 3;           // parallel /predict calls
+const MAX_QUEUE = 40;
+const MAX_ALERTS = 80;
 const WINDOW_SIZE = 30;
 
 /**
@@ -113,6 +115,7 @@ function getState(ticker: string, price: number, now: number): TickerState {
 
 function describeTrigger(triggers: RealtimeTriggerType[], q: QuoteEntry, tickMove: number, windowMove: number, volRatio: number): string {
   const parts: string[] = [];
+  if (triggers.includes('EARLY_BREAKOUT')) parts.push(`early setup ${Math.abs(q.changePercent ?? 0).toFixed(2)}% day`);
   if (triggers.includes('TICK_SPIKE')) parts.push(`${tickMove.toFixed(2)}% move in one tick`);
   if (triggers.includes('MOMENTUM_BURST')) parts.push(`${windowMove.toFixed(2)}% burst in 3m`);
   if (triggers.includes('VOLUME_SURGE')) parts.push(`volume ${volRatio.toFixed(1)}x avg`);
@@ -226,11 +229,36 @@ async function runPrediction(job: { ticker: string; trigger: RealtimeTriggerType
 
     const q = getAllCachedQuotes()[tickerToYahoo(job.ticker)];
 
-    const confidence = Math.min(Math.round(Math.abs(prob - 50) * 2), capped ? 55 : 80);
+    let confidence = Math.min(Math.round(Math.abs(prob - 50) * 2), capped ? 55 : 80);
     // Accuracy floor: a 17-40% confidence call is noise, not a signal. Suppress
     // it before it reaches Telegram (news-triggered caps stay at 55 by design).
     if (!capped && confidence < MIN_ALERT_CONFIDENCE) {
       console.log(`[RealtimeWatchdog] suppressed ${job.ticker} — confidence ${confidence}% below floor (prob ${prob.toFixed(1)}%)`);
+      return;
+    }
+
+    // Quantum-inspired scoring (QUBO/annealing-style): fuse real momentum, TA/ML
+    // agreement, volume/range position, news, and risk into one sharpness filter.
+    const rangePos = q?.high && q?.low && q.high > q.low && q?.price
+      ? ((q.price - q.low) / (q.high - q.low)) * 100
+      : 50;
+    const volRatio = q?.volume ? Math.min(5, Math.max(0.2, q.volume / 100000)) : 1;
+    const trendAlign = taDir ? (taDir === direction ? 1 : -1) : (mlDir === direction ? 0.5 : -0.5);
+    const newsSentiment = job.newsSentiment === 'BULLISH' ? 1 : job.newsSentiment === 'BEARISH' ? -1 : 0;
+    const quantum = quantumScoreSignal({
+      momentumPct: Math.abs(q?.changePercent ?? 0) * (direction === 'BEARISH' ? -1 : 1),
+      volumeRatio: volRatio,
+      rangePosition: rangePos,
+      trendAlign,
+      mlEdge: Math.abs(prob - 50) / 50,
+      newsSentiment: direction === 'BEARISH' ? -newsSentiment : newsSentiment,
+      spreadRisk: q?.price && q?.bid && q?.ask && q.ask > q.bid ? Math.min(1, ((q.ask - q.bid) / q.price) * 100) : 0.15,
+      regimeRisk: 0.25,
+      learnedReliability: 0.5,
+    });
+    confidence = Math.max(35, Math.min(90, Math.round(confidence * quantum.confidenceBoost)));
+    if (quantum.verdict === 'SKIP' && !capped) {
+      console.log(`[RealtimeWatchdog] quantum-suppressed ${job.ticker} score=${quantum.score} energy=${quantum.energy} (${quantum.factors.join(',')})`);
       return;
     }
 
@@ -275,18 +303,18 @@ async function runPrediction(job: { ticker: string; trigger: RealtimeTriggerType
         const cal = await calibrateConfidence(alert.confidence, src, 'INTRADAY', hype, `${src}|${eventType}`);
         await recordAlert({
           tickers: [alert.ticker], primaryTicker: alert.ticker, source: src,
-          sources: [{ name: src, verificationScore: 70 }, { name: `ML ${alert.model || 'Ensemble'}`, verificationScore: 70 }],
+          sources: [{ name: src, verificationScore: 70 }, { name: `ML ${alert.model || 'Ensemble'}`, verificationScore: 70 }, { name: 'Quantum Signal Engine', verificationScore: 70 }],
           eventType, horizon: 'INTRADAY', direction,
           entryPrice: alert.price,
           expectedMovePct: Math.max(0.5, Math.min(6, Math.abs(alert.changePercent) * 0.7 + 1.0)),
           confidence: cal.confidence, rawConfidence: alert.confidence,
-          hypeScore: hype, verificationScore: 70,
-          reasons: [alert.detail, `ML up-prob ${alert.probability}%`],
-          risks: ['Intraday reversal risk'],
+          hypeScore: hype, verificationScore: 72,
+          reasons: [alert.detail, `ML up-prob ${alert.probability}%`, `Quantum ${quantum.score}/100 ${quantum.verdict} energy=${quantum.energy}`],
+          risks: ['Intraday reversal risk', 'Use stop-loss; quantum score is probabilistic ranking'],
           mode: 'ACTIONABLE', horizonMinutes: 120,
         });
       } catch { /* learning store optional */ }
-      console.log(`[RealtimeWatchdog] ${alert.trigger} ${job.ticker} ${direction} prob=${prob}% conf=${alert.confidence}`);
+      console.log(`[RealtimeWatchdog] ${alert.trigger} ${job.ticker} ${direction} prob=${prob}% conf=${alert.confidence} quantum=${quantum.score}`);
     } else if (alert.trigger === 'NEWS') {
       try {
         await sendRealtimePredictionAlert({
@@ -363,16 +391,21 @@ export async function evaluateRealtimeMarket(): Promise<number> {
       const dayThresh = prio ? 1.2 : DAY_MOVE_PCT;
 
       const triggers: RealtimeTriggerType[] = [];
+      // Pre-momentum catch: small move but volume/range-pressure building.
+      const rangePos = q.high && q.low && q.high > q.low ? ((q.price - q.low) / (q.high - q.low)) * 100 : 50;
+      const earlyBreakout = dayMove >= EARLY_BREAKOUT_PCT && (volRatio >= 1.8 || rangePos >= 70 || rangePos <= 30);
+      if (earlyBreakout) triggers.push('EARLY_BREAKOUT');
       if (tickMove >= tickThresh) triggers.push('TICK_SPIKE');
       if (windowMove >= momThresh) triggers.push('MOMENTUM_BURST');
       if (volRatio >= VOLUME_SURGE_RATIO && vol >= MIN_VOLUME) triggers.push('VOLUME_SURGE');
-      if (dayMove >= dayThresh && (tickMove >= 0.3 || volRatio >= 2)) triggers.push('DAY_BREAKOUT');
+      if (dayMove >= dayThresh && (tickMove >= 0.2 || volRatio >= 1.6)) triggers.push('DAY_BREAKOUT');
 
       if (triggers.length === 0) continue;
       if (now - st.lastAlertAt < COOLDOWN_MS) continue;
 
       st.lastAlertAt = now; // reserve cooldown slot to prevent spam
-      enqueue(ticker, triggers[0], describeTrigger(triggers, q, tickMove, windowMove, volRatio));
+      const detail = `${describeTrigger(triggers, q, tickMove, windowMove, volRatio)} | range ${rangePos.toFixed(0)}%`;
+      enqueue(ticker, triggers[0], detail);
       triggered++;
     }
     return triggered;
