@@ -1,4 +1,5 @@
 import { fetchLiveNSEAnnouncements } from './nseCorporateFetcher';
+import { fetchLiveBSEAnnouncements } from './bseCorporateFetcher';
 import { fetchLivePreOpenData, type PreOpenData } from './nsePreOpenFetcher';
 import { callLLMJson } from './llmProvider';
 import { sendTelegramMessage } from './telegramBot';
@@ -12,24 +13,25 @@ interface AlphaCatalyst {
 }
 
 let lastAlphaDate = '';
+const notifiedOrderWins = new Set<string>();
 
 function sendTelegram(text: string): void {
   sendTelegramMessage(text).catch(() => {});
 }
 
-function extractOrderWinText(announcement: { headline: string; tickers: string[] }): string | null {
+function extractOrderWinText(announcement: { headline: string; tickers: string[]; source?: string }): string | null {
   const headline = announcement.headline.toUpperCase();
-  const ticker = announcement.tickers[0] || '';
-  if (headline.includes('ORDER')) {
-    // Try to extract a rough price impact estimate from headline keywords
-    const hasWorth = /WORTH\s*(?:₹|RS|INR)?\s*([\d,]+)/i.exec(announcement.headline);
-    const worthStr = hasWorth ? ` Worth ₹${hasWorth[1]}` : '';
-    return `🔔 <b>OVERNIGHT ORDER WIN — ${ticker}</b>${worthStr}
-<b>Headline:</b> ${announcement.headline?.slice(0, 200)}
-<b>Expected:</b> Gap Up +3-7% | Source: NSE/BSE Corporate
+  const ticker = announcement.tickers[0] || announcement.headline.match(/\[([A-Z0-9&.-]{2,20})\]/)?.[1] || 'WATCH';
+  const isOrderWin = /\bORDER\b|\bCONTRACT\b|\bBAGGING\b|\bAWARD(?:ED)?\b|\bLOI\b|\bLETTER OF INTENT\b|\bWORK ORDER\b|\bPURCHASE ORDER\b/.test(headline);
+  if (!isOrderWin) return null;
+  // Try to extract a rough price impact estimate from headline keywords
+  const hasWorth = /WORTH\s*(?:₹|RS|INR|RS\.)?\s*([\d,]+(?:\.\d+)?)\s*(CR|CRORE|LAKH|MN|MILLION|BN|BILLION)?/i.exec(announcement.headline);
+  const worthStr = hasWorth ? ` Worth ₹${hasWorth[1]}${hasWorth[2] ? ` ${hasWorth[2].toUpperCase()}` : ''}` : '';
+  const source = announcement.source?.includes('BSE') ? 'NSE/BSE Corporate' : 'NSE/BSE Corporate';
+  return `🔔 <b>OVERNIGHT ORDER WIN — ${ticker}</b>${worthStr}
+<b>Headline:</b> ${announcement.headline?.slice(0, 220)}
+<b>Expected:</b> Gap Up +3-7% | Source: ${source}
 <b>Action:</b> Watch pre-open for confirmation`;
-  }
-  return null;
 }
 
 export async function runPreMarketAlphaCycle(isPreOpenWindow: boolean): Promise<void> {
@@ -37,13 +39,17 @@ export async function runPreMarketAlphaCycle(isPreOpenWindow: boolean): Promise<
   
   console.log('[PreMarket] Starting Alpha Scan...');
   
-  // 1. Fetch Overnight Corporate Announcements
-  const announcements = await fetchLiveNSEAnnouncements();
+  // 1. Fetch overnight/live corporate announcements from both NSE and BSE.
+  const [nseAnnouncements, bseAnnouncements] = await Promise.all([
+    fetchLiveNSEAnnouncements(),
+    fetchLiveBSEAnnouncements().catch(() => []),
+  ]);
+  const announcements = [...nseAnnouncements, ...bseAnnouncements];
   
-  // Filter for valid tickers in the dynamic universe
-  const dynamicUniverse = getDynamicIndianUniverse();
-  const validAnnouncements = announcements.filter(a => 
-    a.tickers.some(t => dynamicUniverse.includes(t))
+  // Keep filings that map to a known ticker/symbol; allow unknown-but-explicit tickers too.
+  const dynamicUniverse = new Set(getDynamicIndianUniverse());
+  const validAnnouncements = announcements.filter(a =>
+    a.tickers.some(t => dynamicUniverse.has(t)) || /\[[A-Z0-9&.-]{2,20}\]/.test(a.headline)
   );
 
   if (validAnnouncements.length === 0) {
@@ -56,11 +62,12 @@ export async function runPreMarketAlphaCycle(isPreOpenWindow: boolean): Promise<
   for (const ann of validAnnouncements) {
     const alert = extractOrderWinText(ann);
     if (!alert) continue;
-    const dedupKey = ann.tickers[0] || ann.headline.slice(0, 30);
-    if (orderWinNotified.has(dedupKey)) continue;
+    const dedupKey = `${todayDate}|${ann.tickers[0] || ann.headline.slice(0, 40)}`;
+    if (notifiedOrderWins.has(dedupKey) || orderWinNotified.has(dedupKey)) continue;
+    notifiedOrderWins.add(dedupKey);
     orderWinNotified.add(dedupKey);
     sendTelegram(alert);
-    console.log(`[PreMarket] ORDER_WIN alert sent for ${ann.tickers[0]}`);
+    console.log(`[PreMarket] ORDER_WIN alert sent for ${ann.tickers[0] || 'UNKNOWN'}`);
   }
 
   // 2. LLM Catalyst Scoring
