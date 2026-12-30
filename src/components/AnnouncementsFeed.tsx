@@ -221,7 +221,7 @@ export default function AnnouncementsFeed({
       const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
       const wsUrl = process.env.NEXT_PUBLIC_WS_URL || (
         isLocal
-          ? `${protocol}//${hostname}:8080/ws/announcements`
+          ? `${protocol}//${hostname}:8000/ws/announcements`
           : `${protocol}//${hostname}/ws`
       );
       const socket = new WebSocket(wsUrl);
@@ -340,14 +340,12 @@ export default function AnnouncementsFeed({
       };
 
       socket.onclose = () => {
-        setConnected(false);
+        // REST /api/news is the primary source for NSE/BSE corporate announcements.
+        // Keep feed usable even if optional Python WS is unavailable.
         wsRetriesRef.current++;
         if (wsWasConnectedRef.current && wsRetriesRef.current <= MAX_WS_RETRIES) {
-          setError('Connection to V5 Engine lost. Reconnecting...');
           const delay = Math.min(5000 * Math.pow(1.5, wsRetriesRef.current - 1), 60000);
           reconnectTimeoutRef.current = setTimeout(connectRef.current, delay);
-        } else if (wsRetriesRef.current > MAX_WS_RETRIES) {
-          setError('Python backend unreachable — REST fallback active');
         }
       };
 
@@ -400,7 +398,7 @@ export default function AnnouncementsFeed({
             announcement_time: new Date(item.timestamp || item.announcement_time || Date.now()).toISOString(),
             capture_latency_seconds: item.capture_latency_seconds || 0,
             received_at: new Date(item.timestamp || item.announcement_time || Date.now()).toISOString(),
-            attachment_url: item.attachment_url || '',
+            attachment_url: item.url || item.attachment_url || '',
             exchange: item.exchange || (item.source === 'NSE/BSE Corporate' ? 'NSE' : ''),
             sentiment: item.sentiment || item.ai_analysis?.finbert_sentiment || 'NEUTRAL',
             llmImpactLevel: item.llmImpactLevel || (item.impactScore > 75 ? 'HIGH' : item.impactScore > 50 ? 'MODERATE' : 'LOW'),
@@ -436,6 +434,7 @@ export default function AnnouncementsFeed({
           });
           setItems(uniqueMapped);
           setError(null);
+          setConnected(true); // REST feed reachable (announcements API responded)
         }
       } catch { /* silent */ }
     };

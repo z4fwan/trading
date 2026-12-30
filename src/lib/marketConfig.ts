@@ -40,11 +40,21 @@ export const INDIAN_UNIVERSE_LABEL = `NSE/BSE · ${INDIAN_UNIVERSE_SIZE} Tickers
 export const NIFTY_TICKERS = INDIAN_EQUITY_TICKERS;
 
 const INDIAN_SET = new Set(INDIAN_EQUITY_TICKERS);
+// Dynamically discovered NSE symbols (from live corporate filings / IPO scans)
+// are registered by dynamicUniverse, avoiding a circular module dependency.
+const DYNAMIC_INDIAN_SET = new Set<string>();
+
+export function registerIndianTickers(tickers: string[]): void {
+  for (const t of tickers) {
+    const clean = String(t || '').toUpperCase().trim();
+    if (clean && !INDIAN_SET.has(clean)) DYNAMIC_INDIAN_SET.add(clean);
+  }
+}
 
 // ─── Asset Classification ────────────────────────────────────────────────────────
 
 export function isIndianTicker(ticker: string): boolean {
-  return INDIAN_SET.has(ticker) || ticker.endsWith('.NS') || ticker.endsWith('.BO');
+  return INDIAN_SET.has(ticker) || DYNAMIC_INDIAN_SET.has(ticker) || ticker.endsWith('.NS') || ticker.endsWith('.BO');
 }
 
 export function getAssetClass(ticker: string): 'INDIAN' | 'INDEX' {

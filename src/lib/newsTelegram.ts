@@ -2,7 +2,7 @@ import type { ClassifiedNewsItem } from './engineState';
 import { isIndianTicker } from './marketConfig';
 import { getExchangeStatus } from './exchangeHours';
 import { buildDetailedAlert } from './detailedAlertBuilder';
-import type { AlertSourceEvidence } from './alertIntelligence';
+import { hasRecentAlert, type AlertSourceEvidence } from './alertIntelligence';
 
 const notifiedTelegramHashes = new Set<string>();
 // Prevent burst duplicates: same Indian ticker + same event/direction within 2h.
@@ -110,6 +110,7 @@ export async function sendTelegramForHighImpact(items: ClassifiedNewsItem[]): Pr
     const storyKey = `${tickers[0]}|${eventType}|${direction}`;
     const lastStory = recentTickerEvents.get(storyKey) || 0;
     if (Date.now() - lastStory < BURST_DEDUPE_MS) continue;
+    if (await hasRecentAlert(tickers[0], eventType, direction, item.headline)) continue;
     const isPaper = /Paper Call|Paper Analyst/i.test(item.source || '');
     const method = sources.length >= 2
       ? `MULTI_SOURCE_NEWS|${eventType}`

@@ -36,6 +36,7 @@ import { getIntradayCalls, getIntradayPlan } from './intradayStore';
 import { evaluateRealtimeMarket, queueNewsTrigger } from './realtimeWatchdog';
 import { buildSeasonalReport, formatSeasonalReport } from './seasonalDemandEngine';
 import { sendTelegramMessage, sendTelegramForHighImpact } from './newsTelegram';
+import { getExchangeStatus } from './exchangeHours';
 
 const ENGINE_VERSION = '2.0.0-render';
 
@@ -1158,8 +1159,9 @@ const whaleAlertCooldown = new Map<string, number>();
 
 async function runWhaleSMCScanner(): Promise<void> {
   if (shuttingDown) return;
+  if (!getExchangeStatus('NSE').open) return; // India-only: actionable SMC alerts only during NSE session
   try {
-    const whaleTargets = ['^DJI', '^IXIC', '^NSEI', '^BSESN'];
+    const whaleTargets = ['^NSEI', '^BSESN'];
     for (const ticker of whaleTargets) {
       if (shuttingDown) break;
       const history = await rateLimitedHistory(ticker);
@@ -1175,7 +1177,7 @@ async function runWhaleSMCScanner(): Promise<void> {
         const target = dir === '🟢 BUY' ? (lastPrice * 1.015).toFixed(2) : (lastPrice * 0.985).toFixed(2);
         const sl = smc.orderBlock.active ? smc.orderBlock.priceLevel.toFixed(2) : smc.liquiditySweep.active ? smc.liquiditySweep.priceLevel.toFixed(2) : (lastPrice * (dir === '🟢 BUY' ? 0.99 : 1.01)).toFixed(2);
 
-        const text = `[💱 WHALE MARKET] 🐋 WHALE SETUP DETECTED | Conf: ${smc.confidence}%\n*🌍 Global Asset: ${ticker}*\n${dir} (Event: ${typeStr})\n\n🎯 *Target:* ${target}\n🛡️ *Stop Loss:* ${sl} (SMC Invalidated)`;
+        const text = `[🇮🇳 NSE/BSE INDEX SMC ALERT] 🐋 INDEX SETUP DETECTED | Conf: ${smc.confidence}%\n*📊 NSE/BSE Index: ${ticker}*\n${dir} (Event: ${typeStr})\n\n🎯 *Target:* ${target}\n🛡️ *Stop Loss:* ${sl} (SMC Invalidated)`;
 
         const alertKey = `${ticker}-${dir}`;
         const lastAlert = whaleAlertCooldown.get(alertKey) || 0;

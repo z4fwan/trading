@@ -12,9 +12,9 @@ function escapeHtml(unsafe?: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function httpsGet(urlStr: string): Promise<any> {
+function httpsGet(urlStr: string, timeoutMs = 10000): Promise<any> {
   return new Promise((resolve, reject) => {
-    const req = https.get(urlStr, { family: 4, timeout: 10000 }, (res) => {
+    const req = https.get(urlStr, { family: 4, timeout: timeoutMs }, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
       res.on('end', () => {
@@ -519,10 +519,14 @@ export function startTelegramBotListener() {
   telegramListenerStarted = true;
   console.log('[Telegram] Started interactive bot listener');
 
+  let consecutiveErrors = 0;
   const poll = async () => {
     try {
+      // Telegram long-poll timeout=10s; socket budget must exceed it to avoid
+      // spurious timeouts on slow connections.
       const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${lastUpdateId + 1}&timeout=10`;
-      const res = await httpsGet(url);
+      const res = await httpsGet(url, 30000);
+      consecutiveErrors = 0;
       if (res && res.ok && res.result) {
         for (const update of res.result) {
           if (update.update_id > lastUpdateId) {
@@ -533,10 +537,16 @@ export function startTelegramBotListener() {
           }
         }
       }
-    } catch (e) {
-      console.warn('[Telegram] Polling error:', e);
+    } catch (e: any) {
+      consecutiveErrors++;
+      const backoff = Math.min(60000, 5000 * Math.pow(2, Math.min(consecutiveErrors - 1, 4)));
+      if (consecutiveErrors === 1 || consecutiveErrors % 5 === 0) {
+        console.warn(`[Telegram] Polling error (${e?.message || e}); backing off ${backoff / 1000}s`);
+      }
+      setTimeout(poll, backoff);
+      return;
     }
-    setTimeout(poll, 5000);
+    setTimeout(poll, 1500);
   };
   
   poll();

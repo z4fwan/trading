@@ -6,7 +6,7 @@
 import { getExchangeStatus } from './exchangeHours';
 import { getMarketBadge, isIndianTicker, tickerToYahoo } from './marketConfig';
 import { getAllCachedQuotes, getMarketContext, type QuoteEntry } from './quoteFetcher';
-import { calibrateConfidence, getAlertIntelligenceReport, recordAlert, type AlertDirection, type AlertHorizon, type AlertRecord, type AlertSourceEvidence } from './alertIntelligence';
+import { calibrateConfidence, getAlertIntelligenceReport, getExpectedMoveCalibration, recordAlert, type AlertDirection, type AlertHorizon, type AlertRecord, type AlertSourceEvidence } from './alertIntelligence';
 
 export interface DetailedAlertInput {
   headline: string;
@@ -134,10 +134,21 @@ export async function buildDetailedAlert(input: DetailedAlertInput): Promise<{ t
   const atrProxy = quote?.high && quote?.low && price
     ? Number(((quote.high - quote.low) / price * 100).toFixed(2)) : 0;
   const llmPct = parsePct(input.llmExpectedMovementPct);
-  const expectedMovePct = clamp(
-    Math.abs(input.expectedMovePct ?? llmPct ?? (1.1 + (verificationScore / 100) * 2.4 + (hypeScore / 100) * 1.2)),
-    0.4, 9,
-  );
+  const baseExpected = Math.abs(input.expectedMovePct ?? llmPct ?? (1.1 + (verificationScore / 100) * 2.4 + (hypeScore / 100) * 1.2));
+  // Bound predictions by measured outcomes and today's real NSE range: a 3-4%
+  // intraday target on a large-cap produces repeated large misses.
+  const learned = await getExpectedMoveCalibration(horizon);
+  let expectedMovePct = baseExpected;
+  if (learned.sample >= 5) {
+    const evidenceCap = Math.max(0.6, learned.p75FavorablePct * 1.15);
+    expectedMovePct = Math.min(expectedMovePct, evidenceCap);
+  } else {
+    expectedMovePct = Math.min(expectedMovePct, 2.2);
+  }
+  if (atrProxy > 0 && horizon === 'INTRADAY') {
+    expectedMovePct = Math.min(expectedMovePct, Math.max(0.6, atrProxy * 1.1));
+  }
+  expectedMovePct = clamp(Number(expectedMovePct.toFixed(2)), 0.4, 9);
   const rawConfidence = clamp(input.rawConfidence ?? (42 + verificationScore * 0.35 + hypeScore * 0.15), 20, 90);
   const method = input.method || defaultMethod(sourceKey, eventType, sources.length);
   const cal = await calibrateConfidence(rawConfidence, sourceKey, horizon, hypeScore, method);

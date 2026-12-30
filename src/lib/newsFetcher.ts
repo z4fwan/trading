@@ -31,8 +31,11 @@ const COMMON_WORDS = new Set(['A', 'IT', 'SO', 'ON', 'TO', 'NOW', 'ALL', 'ARE', 
 // company/proper noun (e.g. "Royal Twinkle STAR Club") rather than the stock.
 // Only treat these as ticker references when they use explicit ticker syntax
 // or sit next to market-context words.
+// BSE Ltd / NSE are real NSE tickers, but "NSE, BSE" in news usually names the
+// exchanges — require explicit ticker syntax or stock-price context.
 const AMBIGUOUS_TICKERS = new Set(['STAR', 'RAIN']);
-const TICKER_CONTEXT_RE = /(\bshares?\b|\bstock\b|surge|soar|slump|plunge|tank|rises?|falls?|gains?|loses?|hits?\b|52-week|all-time|high|low|₹|rs\.?|\bnse\b|\bbse\b|target|rating|upgrade|downgrade|dividend|bonus|split|results|earnings|profit|revenue|order|contract|ipo|delist)/i;
+const EXCHANGE_NAME_TICKERS = new Set(['BSE', 'NSE']);
+const TICKER_CONTEXT_RE = /(\bshares?\b|\bstock\b|surge|soar|slump|plunge|tank|rises?|falls?|gains?|loses?|hits?\b|52-week|all-time|high|low|₹|rs\.?|target|rating|upgrade|downgrade|dividend|bonus|split|results|earnings|profit|revenue|order|contract|ipo|delist)/i;
 
 /** Match tickers with word boundaries — avoids false hits like V, MA, BA in prose. */
 export function findTickersInText(text: string): string[] {
@@ -41,10 +44,15 @@ export function findTickersInText(text: string): string[] {
   const fullUniverse = getFullUniverse();
   for (const t of fullUniverse) {
     if (COMMON_WORDS.has(t) && !text.includes(`$${t}`)) continue;
-    if (AMBIGUOUS_TICKERS.has(t)) {
+    if (AMBIGUOUS_TICKERS.has(t) || EXCHANGE_NAME_TICKERS.has(t)) {
       const explicit = text.includes(`$${t}`) ||
         upper.includes(`${t}.NS`) || upper.includes(`${t}.BO`) ||
         new RegExp(`[([]${t}[)\\]]`).test(upper);
+      // "NSE, BSE" / "NSE/BSE" names the exchanges, not BSE Ltd stock
+      if (EXCHANGE_NAME_TICKERS.has(t) && !explicit) {
+        const other = t === 'BSE' ? 'NSE' : 'BSE';
+        if (new RegExp(`\\b${other}\\b\\s*[,/&]\\s*\\b${t}\\b|\\b${t}\\b\\s*[,/&]\\s*\\b${other}\\b`, 'i').test(text)) continue;
+      }
       if (!explicit && !TICKER_CONTEXT_RE.test(text)) continue;
     }
     const re = new RegExp(`(?:^|[^A-Z0-9])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^A-Z0-9]|$)`);

@@ -1,6 +1,6 @@
 const fs = typeof window === 'undefined' ? eval("require('fs')") : null;
 const path = typeof window === 'undefined' ? eval("require('path')") : null;
-import { INDIAN_EQUITY_TICKERS } from './marketConfig';
+import { INDIAN_EQUITY_TICKERS, registerIndianTickers } from './marketConfig';
 
 const DATA_FILE = path ? path.join(process.cwd(), 'data', 'dynamic_tickers.json') : '';
 
@@ -23,6 +23,7 @@ function loadDynamicTickers() {
       const parsed = JSON.parse(data);
       if (Array.isArray(parsed)) {
         dynamicTickersCache = new Set(parsed);
+        registerIndianTickers(parsed);
       }
     } else {
       // Create if doesn't exist
@@ -79,6 +80,7 @@ export function addDynamicTicker(ticker: string): boolean {
   console.log(`[DynamicUniverse] 🌟 New Stock Discovered & Added: ${cleanTicker}`);
   
   dynamicTickersCache.add(cleanTicker);
+  registerIndianTickers([cleanTicker]);
 
   // Persist to disk
   if (fs && path) {

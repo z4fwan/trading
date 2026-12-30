@@ -108,6 +108,7 @@ const MAX_ALERTS = 1500;
 let state: AlertIntelligenceState | null = null;
 let loading: Promise<AlertIntelligenceState> | null = null;
 let saving: Promise<void> | null = null;
+let dirty = false;
 
 function emptyState(): AlertIntelligenceState {
   return {
@@ -153,12 +154,18 @@ async function load(): Promise<AlertIntelligenceState> {
 }
 
 async function persist(): Promise<void> {
+  dirty = true;
   if (saving) return saving;
   saving = (async () => {
-    const s = await load();
-    const tmp = STATE_FILE + '.tmp';
-    await fs.writeFile(tmp, JSON.stringify(s), 'utf-8');
-    await fs.rename(tmp, STATE_FILE);
+    // Re-write until no mutations landed during the in-flight write (500ms hit
+    // tracking and alert resolution can overlap).
+    while (dirty) {
+      dirty = false;
+      const s = await load();
+      const tmp = STATE_FILE + '.tmp';
+      await fs.writeFile(tmp, JSON.stringify(s), 'utf-8');
+      await fs.rename(tmp, STATE_FILE);
+    }
   })().finally(() => { saving = null; });
   return saving;
 }
@@ -167,6 +174,35 @@ export async function getSourceReliability(source: string): Promise<SourceStats 
   const s = await load();
   const st = s.sourceStats[source];
   return st ? { ...st } : null;
+}
+
+const DEDUPE_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+function storyHeadlineKey(alert: Pick<AlertRecord, 'sources' | 'source'>): string {
+  return (alert.sources?.[0]?.headline || alert.source || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 64);
+}
+
+/**
+ * Persisted dedupe: same Indian ticker + direction + event + story within 2h.
+ * Prevents duplicate Telegram alerts and duplicate outcome rows across restarts.
+ */
+export async function hasRecentAlert(
+  ticker: string,
+  eventType: string,
+  direction: AlertDirection,
+  _headline?: string,
+): Promise<boolean> {
+  const s = await load();
+  const now = Date.now();
+  // Same ticker + direction + event burst within 2h, regardless of outlet phrasing
+  // (different papers headline the same catalyst differently).
+  return s.alerts.some(a =>
+    a.primaryTicker === ticker &&
+    a.direction === direction &&
+    a.eventType === eventType &&
+    now - a.createdAt < DEDUPE_WINDOW_MS &&
+    (a.status === 'PENDING' || (a.resolvedAt || 0) > now - DEDUPE_WINDOW_MS),
+  );
 }
 
 /** Calibrate confidence using measured source reliability, method priority and hype. */
@@ -205,6 +241,15 @@ export async function recordAlert(
 ): Promise<AlertRecord> {
   const s = await load();
   const now = Date.now();
+  const duplicate = s.alerts.find(a =>
+    a.primaryTicker === input.primaryTicker &&
+    a.direction === input.direction &&
+    a.eventType === input.eventType &&
+    a.mode === input.mode &&
+    now - a.createdAt < DEDUPE_WINDOW_MS &&
+    (a.status === 'PENDING' || (a.resolvedAt || 0) > now - DEDUPE_WINDOW_MS),
+  );
+  if (duplicate) return duplicate;
   const horizonMinutes = input.horizonMinutes ?? (input.horizon === 'INTRADAY' ? 120 : input.horizon === 'SWING' ? 2880 : 10080);
   const expected = Math.abs(input.expectedMovePct);
   const dirSign = input.direction === 'BEARISH' ? -1 : 1;
@@ -424,6 +469,109 @@ export async function getAlertIntelligenceReport() {
     recentOutcomes: resolved.slice(0, 30),
     largeMisses: resolved.filter(a => a.severity === 'LARGE').slice(0, 20),
   };
+}
+
+export interface ExpectedMoveCalibration {
+  sample: number;
+  medianFavorablePct: number;
+  p75FavorablePct: number;
+}
+
+/**
+ * Measured target distribution from resolved directional alerts at this horizon.
+ * Only real live NSE outcomes contribute — never synthetic or frozen prices.
+ */
+export async function getExpectedMoveCalibration(horizon: AlertHorizon): Promise<ExpectedMoveCalibration> {
+  const s = await load();
+  const favorableValues = (list: AlertRecord[]): number[] => list
+    .filter(a => a.status !== 'PENDING' && a.direction !== 'NEUTRAL' && a.entryPrice && a.entryPrice > 0)
+    .map(a => {
+      const dirSign = a.direction === 'BEARISH' ? -1 : 1;
+      const finalFav = a.actualMovePct != null ? a.actualMovePct * dirSign : 0;
+      return Math.max(0, a.maxFavorablePct ?? 0, finalFav);
+    })
+    .filter(v => v > 0 && v < 20)
+    .sort((a, b) => a - b);
+
+  let vals = favorableValues(s.alerts.filter(a => a.horizon === horizon));
+  if (vals.length < 3) vals = favorableValues(s.alerts);
+  if (vals.length === 0) return { sample: 0, medianFavorablePct: 0, p75FavorablePct: 0 };
+  const at = (q: number) => vals[Math.min(vals.length - 1, Math.floor(q * vals.length))];
+  return {
+    sample: vals.length,
+    medianFavorablePct: Number(at(0.5).toFixed(2)),
+    p75FavorablePct: Number(at(0.75).toFixed(2)),
+  };
+}
+
+/** Remove repeated rows for the same ticker/event/direction in a 2h burst and rebuild stats. */
+export async function pruneDuplicateAlerts(): Promise<{ before: number; after: number }> {
+  const s = await load();
+  const before = s.alerts.length;
+  const groups = new Map<string, AlertRecord[]>();
+  for (const a of s.alerts) {
+    // Same catalyst burst, regardless of outlet headline phrasing.
+    const key = `${a.primaryTicker}|${a.direction}|${a.eventType}|${a.mode}`;
+    const list = groups.get(key) || [];
+    list.push(a);
+    groups.set(key, list);
+  }
+  const kept: AlertRecord[] = [];
+  for (const list of groups.values()) {
+    list.sort((a, b) => {
+      // Prefer resolved records (they carry evidence) then earliest.
+      const ar = a.status === 'PENDING' ? 0 : 1;
+      const br = b.status === 'PENDING' ? 0 : 1;
+      return br - ar || a.createdAt - b.createdAt;
+    });
+    const window: AlertRecord[] = [];
+    for (const rec of list) {
+      const first = window[0];
+      if (first && rec.createdAt - first.createdAt >= DEDUPE_WINDOW_MS) {
+        // keep best record from the completed burst window
+        kept.push(pickBestBurstRecord(window));
+        window.length = 0;
+      }
+      window.push(rec);
+    }
+    if (window.length) kept.push(pickBestBurstRecord(window));
+  }
+  kept.sort((a, b) => b.createdAt - a.createdAt);
+  s.alerts = kept;
+  rebuildStatsFromAlertsSync(s);
+  await persist();
+  return { before, after: kept.length };
+}
+
+function pickBestBurstRecord(records: AlertRecord[]): AlertRecord {
+  const resolved = records.find(r => r.status !== 'PENDING');
+  if (resolved) {
+    // Merge hit evidence from any duplicate that observed a hit.
+    const hit = records.find(r => r.hitAt != null);
+    if (hit && resolved.hitAt == null) {
+      resolved.hitAt = hit.hitAt; resolved.hitPrice = hit.hitPrice;
+    }
+    resolved.maxFavorablePct = Math.max(...records.map(r => r.maxFavorablePct ?? 0));
+    resolved.maxAdversePct = Math.min(...records.map(r => r.maxAdversePct ?? 0));
+    return resolved;
+  }
+  return records[0];
+}
+
+function rebuildStatsFromAlertsSync(s: AlertIntelligenceState): void {
+  const base = emptyState();
+  s.sourceStats = {};
+  s.methodStats = {};
+  s.horizonStats = base.horizonStats;
+  s.hypeStats = {};
+  s.calibration = base.calibration;
+  for (const rec of [...s.alerts].reverse()) {
+    if (rec.status === 'PENDING') continue;
+    const outcome = rec.status as AlertOutcome;
+    const score = rec.brier ?? brier(rec.confidence, outcome === 'HIT' ? 1 : outcome === 'PARTIAL' ? 0.5 : 0);
+    updateStats(s, rec, outcome, rec.actualMovePct ?? 0, score);
+  }
+  s.updatedAt = Date.now();
 }
 
 export async function resetAlertIntelligence(): Promise<void> {
