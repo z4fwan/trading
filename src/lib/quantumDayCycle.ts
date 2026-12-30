@@ -279,6 +279,10 @@ export async function buildDayCycleWatchlist(limit = 6): Promise<DayCycleCandida
 
   const candidates: Array<DayCycleCandidate & { rank: number }> = [];
   const VERDICT_METHOD = 'DAY_CYCLE|CANDLESTICK_EVIDENCE';
+  const track = await getDayCycleTrackRecord();
+  // Honest ceiling: while measured edge is below the gate, never show 60%+
+  // probabilities for filing/momentum heuristics.
+  const probCap = track.paperOnly ? 52 : 72;
 
   for (const [ticker, ev] of byTicker.entries()) {
     const q = quotes[tickerToYahoo(ticker)] || quotes[ticker];
@@ -320,7 +324,7 @@ export async function buildDayCycleWatchlist(limit = 6): Promise<DayCycleCandida
       calibratedProb = cal.confidence;
     } catch { /* ledger optional */ }
     // Honest probability ceiling: no unvalidated 90%+ conviction.
-    const probability = Math.round(clamp(calibratedProb * quantum.confidenceBoost, 12, 72));
+    const probability = Math.round(clamp(calibratedProb * quantum.confidenceBoost, 12, probCap));
     const expectedMovePct = price > 0
       ? clamp(1.2 + (filingBoost >= 18 ? 0.8 : 0) + Math.abs(change) * 0.25, 1.2, 3.5)
       : filingBoost >= 18 ? 3.0 : 1.8;
