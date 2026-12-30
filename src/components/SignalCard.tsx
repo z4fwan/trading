@@ -50,6 +50,15 @@ export default function SignalCard({ item, onClick }: { item: any, onClick: (ite
           <div className="flex justify-between items-center w-full">
             <div className="flex items-center gap-3">
               <span className="text-xl font-bold text-white tracking-widest">{item.symbol || item.company?.slice(0, 8) || '—'}</span>
+              {(item.exchange || /NSE Filing|BSE Filing/i.test(item.headline || '')) && (
+                <span className={`px-2 py-0.5 rounded text-[9px] font-bold font-mono border ${
+                  (item.exchange === 'BSE' || /BSE Filing/i.test(item.headline || ''))
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                }`}>
+                  {(item.exchange === 'BSE' || /BSE Filing/i.test(item.headline || '')) ? 'BSE LIVE' : 'NSE LIVE'}
+                </span>
+              )}
               <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest uppercase bg-slate-800 text-slate-300 border border-slate-700">
                 {v5.event_category?.replace('_', ' ') || item.ai_analysis?.event_type?.replace('_', ' ') || 'GENERAL'}
               </span>

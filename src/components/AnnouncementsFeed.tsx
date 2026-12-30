@@ -103,6 +103,7 @@ export default function AnnouncementsFeed({
     return cached.length > 0 ? cached.slice(0, maxItems) : [];
   });
   const [connected, setConnected] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [dateFilter, setDateFilter] = useState<'today' | 'yesterday' | 'all'>('all');
   const [selectedSignal, setSelectedSignal] = useState<any>(null);
@@ -376,7 +377,7 @@ export default function AnnouncementsFeed({
   useEffect(() => {
     const poll = async () => {
       try {
-        const res = await fetch('/api/news');
+        const res = await fetch('/api/news?refresh=true', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         const newsArray = data.news || data;
@@ -388,18 +389,22 @@ export default function AnnouncementsFeed({
             const uiCategory = rawEventType === 'ORDER_WIN' ? 'ORDER_WIN' :
               rawEventType === 'CORPORATE_ACTION' || corporateTypes.includes(rawEventType) ? 'CORPORATE_ACTION' :
               turnaroundTypes.includes(rawEventType) ? 'TURNAROUND' : rawEventType;
+            const headline = String(item.headline || '');
+            const detectedExchange = item.exchange
+              || (headline.includes('BSE Filing') ? 'BSE' : headline.includes('NSE Filing') ? 'NSE' : '')
+              || (item.source === 'NSE/BSE Corporate' ? 'NSE/BSE' : '');
             return {
             id: item.id || `${item.ticker || item.symbol}-${Date.now()}-${index}`,
             symbol: (item.tickers && item.tickers[0]) || item.ticker || item.symbol || '',
             company: item.company || item.ticker || '',
-            headline: item.headline || '',
+            headline,
             full_text: item.summary || item.full_text || '',
             category: uiCategory,
             announcement_time: new Date(item.timestamp || item.announcement_time || Date.now()).toISOString(),
             capture_latency_seconds: item.capture_latency_seconds || 0,
             received_at: new Date(item.timestamp || item.announcement_time || Date.now()).toISOString(),
             attachment_url: item.url || item.attachment_url || '',
-            exchange: item.exchange || (item.source === 'NSE/BSE Corporate' ? 'NSE' : ''),
+            exchange: detectedExchange,
             sentiment: item.sentiment || item.ai_analysis?.finbert_sentiment || 'NEUTRAL',
             llmImpactLevel: item.llmImpactLevel || (item.impactScore > 75 ? 'HIGH' : item.impactScore > 50 ? 'MODERATE' : 'LOW'),
             verificationScore: item.verificationScore,
@@ -435,6 +440,7 @@ export default function AnnouncementsFeed({
           setItems(uniqueMapped);
           setError(null);
           setConnected(true); // REST feed reachable (announcements API responded)
+          setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' }));
         }
       } catch { /* silent */ }
     };
@@ -467,6 +473,12 @@ export default function AnnouncementsFeed({
     });
   }, [items, dateFilter, selectedDate]);
 
+  const isLiveFiling = (i: Announcement) => /(?:NSE|BSE)\s+Filing/i.test(i.headline);
+  const liveFilingItems = filteredItems.filter(isLiveFiling);
+  const nonFilingItems = filteredItems.filter(i => !isLiveFiling(i));
+  const nseLiveCount = filteredItems.filter(i => i.exchange === 'NSE' || /NSE Filing/i.test(i.headline)).length;
+  const bseLiveCount = filteredItems.filter(i => i.exchange === 'BSE' || /BSE Filing/i.test(i.headline)).length;
+
   return (
     <div className="space-y-4 animate-fade-in">
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -493,7 +505,13 @@ export default function AnnouncementsFeed({
               : 'bg-red-500/10 text-red-400 border-red-500/20'
           }`}>
             <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
-            {connected ? 'LIVE' : 'DISCONNECTED'}
+            {connected ? `LIVE${lastUpdated ? ` · ${lastUpdated} IST` : ''}` : 'DISCONNECTED'}
+          </span>
+          <span className="text-[9px] font-mono px-2 py-1 rounded-full border bg-blue-500/10 text-blue-300 border-blue-500/20">
+            NSE {nseLiveCount}
+          </span>
+          <span className="text-[9px] font-mono px-2 py-1 rounded-full border bg-amber-500/10 text-amber-300 border-amber-500/20">
+            BSE {bseLiveCount}
           </span>
 
           <div className="flex bg-slate-800/50 rounded-lg p-0.5 border border-slate-700/50">
@@ -643,14 +661,39 @@ export default function AnnouncementsFeed({
         ) : (
           <>
             <div className="mb-6">
+              <h3 className="text-[10px] font-bold text-cyan-300 font-mono tracking-widest uppercase mb-3 pb-1 border-b border-slate-800 flex items-center justify-between">
+                <span>Live NSE/BSE Corporate Filings</span>
+                <span className="text-[9px] text-slate-500 normal-case tracking-normal">auto-refresh 15s · NSE {nseLiveCount} · BSE {bseLiveCount}</span>
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {liveFilingItems.length === 0 ? (
+                  <div className="text-slate-700 font-mono text-[9px] italic py-2 col-span-full">No live NSE/BSE filings in current window yet...</div>
+                ) : (
+                  liveFilingItems.map((item) => (
+                    <div key={item.id} className="relative">
+                      <div className={`absolute -top-1 -right-1 z-10 px-1.5 py-0.5 rounded-full text-[6px] font-bold font-mono border ${
+                        /BSE Filing/i.test(item.headline)
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                          : 'bg-blue-500/20 text-blue-300 border-blue-500/30'
+                      }`}>
+                        {/BSE Filing/i.test(item.headline) ? 'BSE FILING' : 'NSE FILING'}
+                      </div>
+                      <SignalCard item={item} onClick={setSelectedSignal} />
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="mb-6">
               <h3 className="text-[10px] font-bold text-emerald-400 font-mono tracking-widest uppercase mb-3 pb-1 border-b border-slate-800">
                 Order Wins & Business Growth (For Sudden Price Rallies)
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredItems.filter(i => i.ai_analysis.event_type === 'ORDER_WIN').length === 0 ? (
+                {nonFilingItems.filter(i => i.ai_analysis.event_type === 'ORDER_WIN').length === 0 ? (
                   <div className="text-slate-700 font-mono text-[9px] italic py-2 col-span-full">Scanning for active growth catalysts...</div>
                 ) : (
-                  filteredItems.filter(i => i.ai_analysis.event_type === 'ORDER_WIN').map((item) => (
+                  nonFilingItems.filter(i => i.ai_analysis.event_type === 'ORDER_WIN').map((item) => (
                     <div key={item.id} className="relative">
                       {item.verification && (
                         <div className={`absolute -top-1 -right-1 z-10 px-1.5 py-0.5 rounded-full text-[6px] font-bold font-mono border ${
@@ -676,10 +719,10 @@ export default function AnnouncementsFeed({
                 Corporate Action & Inside Confidence (For Institutional Buying)
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredItems.filter(i => i.ai_analysis.event_type === 'CORPORATE_ACTION').length === 0 ? (
+                {nonFilingItems.filter(i => i.ai_analysis.event_type === 'CORPORATE_ACTION').length === 0 ? (
                   <div className="text-slate-700 font-mono text-[9px] italic py-2 col-span-full">Scanning for institutional actions...</div>
                 ) : (
-                  filteredItems.filter(i => i.ai_analysis.event_type === 'CORPORATE_ACTION').map((item) => (
+                  nonFilingItems.filter(i => i.ai_analysis.event_type === 'CORPORATE_ACTION').map((item) => (
                     <div key={item.id} className="relative">
                       {item.verification && (
                         <div className={`absolute -top-1 -right-1 z-10 px-1.5 py-0.5 rounded-full text-[6px] font-bold font-mono border ${
@@ -705,10 +748,10 @@ export default function AnnouncementsFeed({
                 Debt & Financial Turnarounds (For Broken/Penny Stocks)
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredItems.filter(i => i.ai_analysis.event_type === 'TURNAROUND').length === 0 ? (
+                {nonFilingItems.filter(i => i.ai_analysis.event_type === 'TURNAROUND').length === 0 ? (
                   <div className="text-slate-700 font-mono text-[9px] italic py-2 col-span-full">Scanning for turnaround catalysts...</div>
                 ) : (
-                  filteredItems.filter(i => i.ai_analysis.event_type === 'TURNAROUND').map((item) => (
+                  nonFilingItems.filter(i => i.ai_analysis.event_type === 'TURNAROUND').map((item) => (
                     <div key={item.id} className="relative">
                       {item.verification && (
                         <div className={`absolute -top-1 -right-1 z-10 px-1.5 py-0.5 rounded-full text-[6px] font-bold font-mono border ${
@@ -734,10 +777,10 @@ export default function AnnouncementsFeed({
                 Other High-Impact Signals (Macro / General)
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredItems.filter(i => !['ORDER_WIN', 'CORPORATE_ACTION', 'TURNAROUND'].includes(i.ai_analysis?.event_type || '')).length === 0 ? (
+                {nonFilingItems.filter(i => !['ORDER_WIN', 'CORPORATE_ACTION', 'TURNAROUND'].includes(i.ai_analysis?.event_type || '')).length === 0 ? (
                   <div className="text-slate-700 font-mono text-[9px] italic py-2 col-span-full">Scanning for macro events...</div>
                 ) : (
-                  filteredItems.filter(i => !['ORDER_WIN', 'CORPORATE_ACTION', 'TURNAROUND'].includes(i.ai_analysis?.event_type || '')).map((item) => (
+                  nonFilingItems.filter(i => !['ORDER_WIN', 'CORPORATE_ACTION', 'TURNAROUND'].includes(i.ai_analysis?.event_type || '')).map((item) => (
                     <div key={item.id} className="relative">
                       {item.verification && (
                         <div className={`absolute -top-1 -right-1 z-10 px-1.5 py-0.5 rounded-full text-[6px] font-bold font-mono border ${
