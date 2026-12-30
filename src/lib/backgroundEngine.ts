@@ -37,6 +37,7 @@ import { evaluateRealtimeMarket, queueNewsTrigger } from './realtimeWatchdog';
 import { buildSeasonalReport, formatSeasonalReport } from './seasonalDemandEngine';
 import { sendTelegramMessage, sendTelegramForHighImpact } from './newsTelegram';
 import { getExchangeStatus } from './exchangeHours';
+import { sendDayStartBriefing, sendEveningPredictionCrossCheck, dayCycleStamp, getDayCycleTrackRecord } from './quantumDayCycle';
 
 const ENGINE_VERSION = '2.0.0-render';
 
@@ -390,7 +391,7 @@ async function runSpotGrowthScan(): Promise<void> {
   const nse = getExchangeStatus('NSE');
   if (!nse.open) return;
   const now = Date.now();
-  if (now - lastSpotGrowthAlert < 4 * 60 * 1000) return;
+  if (now - lastSpotGrowthAlert < 6 * 60 * 1000) return;
 
   const quotes = getAllCachedQuotes();
   const { quantumScoreSignal } = await import('./quantumSignalEngine');
@@ -445,8 +446,10 @@ async function runSpotGrowthScan(): Promise<void> {
 
   lastSpotGrowthAlert = now;
   const ist = new Date(now).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-  let text = `⚡ <b>LIVE SPOT GROWTH / PRE-MOMENTUM (NSE)</b> — ${ist} IST\n`;
-  text += `Quantum-inspired ranking (real NSE quote+volume+range). Not advice; use confirmation + stop-loss.\n`;
+  const track = await getDayCycleTrackRecord();
+  let text = `${dayCycleStamp()} ⚡ <b>LIVE INTRADAY PICKS — SPOT GROWTH / PRE-MOMENTUM (NSE)</b>\n`;
+  text += `══════════════════════\nIST ${ist} · ${track.line}\n`;
+  text += `${track.paperOnly ? '⚠️ PAPER / CALIBRATING — observation only until measured hit rate clears the gate' : 'Verified by: live NSE Quote/Volume + Quantum QUBO ranker + ML/learned reliability'}\n`;
 
   for (let i = 0; i < picks.length; i++) {
     const p = picks[i];
@@ -462,16 +465,13 @@ async function runSpotGrowthScan(): Promise<void> {
       `quantum ${p.quantum.score}/100${p.quantum.factors.length ? ` (${p.quantum.factors.slice(0, 3).join(', ')})` : ''}`,
       p.preBreakout ? 'early breakout setup' : 'momentum confirmed',
     ].filter(Boolean);
-    text += `\n${i + 1}. <b>${p.ticker}</b> ₹${entry.toFixed(2)} (${p.changePercent >= 0 ? '+' : ''}${p.changePercent.toFixed(2)}%)\n`;
-    text += `   Why: ${reasonParts.join(' | ')}\n`;
-    text += `   Plan: Entry ₹${entry.toFixed(2)} → Target ₹${target.toFixed(2)} | Stop ₹${stop.toFixed(2)}\n`;
-    text += `   #${p.ticker} #${p.preBreakout ? 'PREMOMENTUM' : 'MOMENTUM'} #INTRADAY`;
-
     // Record for learning (live price only; resolved later by alert intelligence).
+    let prob = Math.min(72, Math.max(12, Math.round(p.quantum.score * 0.7)));
     try {
       const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
       const rawConf = Math.min(82, 46 + p.changePercent * 4 + (p.volume >= 500000 ? 8 : p.volume >= 100000 ? 4 : 0) + (p.quantum.score - 50) * 0.2);
       const cal = await calibrateConfidence(rawConf, 'SPOT_GROWTH', 'INTRADAY', 60, 'SPOT_GROWTH|LIVE_MOMENTUM');
+      prob = Math.min(72, Math.max(12, cal.confidence));
       await recordAlert({
         tickers: [p.ticker], primaryTicker: p.ticker, source: 'SPOT_GROWTH',
         sources: [{ name: 'Live NSE Quote/Volume', verificationScore: 80 }, { name: 'Quantum Signal Engine', verificationScore: 70 }],
@@ -484,6 +484,11 @@ async function runSpotGrowthScan(): Promise<void> {
         mode: 'ACTIONABLE', horizonMinutes: 90,
       });
     } catch { /* optional */ }
+
+    text += `\n${i + 1}. <b>${p.ticker}</b> ₹${entry.toFixed(2)} (${p.changePercent >= 0 ? '+' : ''}${p.changePercent.toFixed(2)}%)\n`;
+    text += `   Probability: <b>${prob}%</b> | Why: ${reasonParts.join(' | ')}\n`;
+    text += `   Plan: Entry ₹${entry.toFixed(2)} → Target ₹${target.toFixed(2)} | Stop ₹${stop.toFixed(2)}\n`;
+    text += `   #${p.ticker} #${p.preBreakout ? 'PREMOMENTUM' : 'MOMENTUM'} #INTRADAY`;
   }
 
   text += `\n\n<i>Evidence: live NSE quote cache + quantum-inspired ranker. Outcomes tracked for learning; no guaranteed returns.</i>`;
@@ -799,7 +804,6 @@ export async function startBackgroundEngine(): Promise<void> {
       const quotes = getAllCachedQuotes();
       const priced = Object.values(quotes).filter(q => q.price > 0).length;
       if (priced < 10) { log(`Open confirmation skipped: only ${priced} live priced quotes`); return; }
-      g[OPEN_CONFIRM_GUARD] = istDate;
       const { getMarketContext } = await import('./quoteFetcher');
       const mkt = getMarketContext();
       const movers = Object.entries(quotes)
@@ -807,13 +811,17 @@ export async function startBackgroundEngine(): Promise<void> {
         .sort((a, b) => Math.abs(b[1].changePercent || 0) - Math.abs(a[1].changePercent || 0))
         .slice(0, 5)
         .map(([sym, q]) => `${sym.replace(/\.NS$/, '')} ${q.changePercent! >= 0 ? '+' : ''}${q.changePercent!.toFixed(2)}%`);
-      await sendTelegramMessage(
-        `✅ <b>NSE OPEN CONFIRMED</b> (${istDate}, 9:16 IST)\n` +
+      const track = await getDayCycleTrackRecord();
+      const sent = await sendTelegramMessage(
+        `${dayCycleStamp()} ✅ <b>NSE OPEN CONFIRMED — 09:16 IST</b>\n` +
+        `══════════════════════\n` +
         `Live feed: <b>${priced} Indian quotes priced</b> | ${nse.label}\n` +
         `NIFTY 50: ${mkt.niftyChangePct >= 0 ? '+' : ''}${mkt.niftyChangePct.toFixed(2)}% | Sensex: ${mkt.sensexChangePct >= 0 ? '+' : ''}${mkt.sensexChangePct.toFixed(2)}%\n` +
         `Top open movers: ${movers.join(' · ') || 'awaiting live tape'}\n` +
-        `Actionable realtime alerts, open-confirmation momentum picks, intraday & post-market outcome tracking are now active.`
+        `${track.line}\n` +
+        `Next: 09:18 open-confirmation momentum picks · 09:30/09:45/10:00 breakout rescan · live intraday · 16:00 post-market cross-check.`
       );
+      if (sent) g[OPEN_CONFIRM_GUARD] = istDate;
       log(`Open confirmation sent (${priced} live quotes)`);
     } catch (e) { warn(`Open confirmation error: ${e}`); }
   };
@@ -926,66 +934,85 @@ export async function startBackgroundEngine(): Promise<void> {
   }, 15 * 60 * 1000);
   setTimeout(() => runWhaleSMCScanner().catch(e => warn(`Whale SMC init error: ${e}`)), 45000);
 
-  // Pre-Market Alpha Check (Runs every 60 seconds to catch exact minute)
+  // QUANTUM ALPHA V2 day-cycle dispatcher — window-based instead of exact-minute
+  // so a missed minute, slow tick or cold start self-heals on the next tick.
+  // Each report has its own success-based per-day guard (never mark sent on failure).
+  const qaOnceKeys = new Set<string>();
+  const qaOnce = (key: string, mins: number, from: number, to: number, fn: () => void) => {
+    if (mins < from || mins > to) return;
+    const k = `${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}:${key}`;
+    if (qaOnceKeys.has(k)) return;
+    qaOnceKeys.add(k);
+    fn();
+  };
+
   preMarketTimer = setInterval(() => {
     const now = new Date();
     const istTime = now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour12: false });
     const [hh, mm] = istTime.split(':').map(Number);
-    
-    if (hh === 8 && mm === 0) {
-      void runPreMarketAlphaCycle(false); // 8:00 AM Overnight Scan
-    } else if (hh === 9 && mm >= 7 && mm <= 11) {
-      // PRE-OPEN momentum: 9:07-9:11 IST (NSE order entry closes 9:08, the
-      // auction book is mature). Multiple minutes give automatic retries if the
-      // NSE pre-open endpoint is briefly blocked; the scan is idempotent.
+    const mins = hh * 60 + mm;
+
+    // 08:00-08:20 — Day start + pre-market prediction list
+    qaOnce('day-start', mins, 8 * 60, 8 * 60 + 20, () => {
+      void runPreMarketAlphaCycle(false);
+      void sendDayStartBriefing('MORNING').catch(e => warn(`Day start briefing error: ${e}`));
+    });
+
+    // 09:07-09:11 — FINAL PRE-OPEN ORDER BOOK CONFIRMATION
+    if (mins >= 9 * 60 + 7 && mins <= 9 * 60 + 11) {
+      qaOnce('pre-open-alpha', mins, 9 * 60 + 7, 9 * 60 + 11, () => { void runPreMarketAlphaCycle(true); });
       void runPreMarketMomentumScan('PRE_OPEN');
-      if (mm === 7) void runPreMarketAlphaCycle(true); // 9:07 AM Pre-Open Scan
-    } else if (hh === 9 && mm === 16) {
-      void sendOpenConfirmation();
-    } else if (hh === 9 && mm >= 18 && mm <= 27) {
-      // OPEN CONFIRMATION: 9:18-9:27 IST. The regular session opens at 9:15,
-      // so live quotes only have TODAY's open from ~9:16 onward — scanning at
-      // 9:12 (old behaviour) read yesterday's candles and produced no picks.
-      void runPreMarketMomentumScan('POST_OPEN');
-    } else if ((hh === 9 && (mm === 30 || mm === 45)) || (hh === 10 && mm === 0)) {
-      // Late-breakout rescans: stocks that moved after the open (the 9:15–10:00
-      // gap runners) get a second chance to be caught.
+    }
+
+    // 09:16-09:19 — NSE OPEN CONFIRMED (internal guard set only on successful send)
+    if (mins >= 9 * 60 + 16 && mins <= 9 * 60 + 19) void sendOpenConfirmation();
+
+    // 09:18-09:27 — OPEN CONFIRMATION — MOMENTUM PICKS HOLDING
+    if (mins >= 9 * 60 + 18 && mins <= 9 * 60 + 27) void runPreMarketMomentumScan('POST_OPEN');
+
+    // 09:30 / 09:45 / 10:00 — LATE-BREAKOUT RESCAN windows
+    if ((mins >= 9 * 60 + 30 && mins <= 9 * 60 + 34) ||
+        (mins >= 9 * 60 + 45 && mins <= 9 * 60 + 49) ||
+        (mins >= 10 * 60 && mins <= 10 * 60 + 4)) {
       void runPreMarketMomentumScan('RE_SCAN');
-    } else if (hh === 15 && mm === 45) {
-      void resolvePreMarketPredictions().catch(e => warn(`Pre-market resolve error: ${e}`)); // 15:45 resolve day's picks for the ledger
-    } else if (hh === 16 && mm === 0) {
-      // 16:00 post-market deep-learning review: force-resolve leftovers, grade
-      // every pick against the final session range, send Telegram + email, and
-      // feed the outcomes into the AI learning loop. Idempotent (date guard).
+    }
+
+    // 15:45-15:59 — Resolve the day's picks against real NSE prices
+    qaOnce('eod-resolve', mins, 15 * 60 + 45, 15 * 60 + 59, () => {
+      void resolvePreMarketPredictions().catch(e => warn(`Pre-market resolve error: ${e}`));
+    });
+
+    // 16:00-16:20 — Post-market AI review (durable per-day sent guard)
+    if (mins >= 16 * 60 && mins <= 16 * 60 + 20) {
       void runPostMarketReview().catch(e => warn(`Post-market review error: ${e}`));
-    } else if (hh === 16 && mm === 5) {
-      // 16:05 fallback: re-run post-market review if 16:00 attempt failed
-      // (sent guard is only set after successful delivery, so this is safe).
-      void runPostMarketReview().catch(e => warn(`Post-market review retry error: ${e}`));
-    } else if (hh === 16 && mm === 10) {
-      // 16:10 daily summary email (per-day idempotent — fires once even if the
-      // 16:00 post-market review retried). RunDailySummary has its own guard.
+    }
+
+    // 16:10-16:25 — Daily summary email
+    if (mins >= 16 * 60 + 10 && mins <= 16 * 60 + 25) {
       void runDailySummary().catch(e => warn(`Daily summary error: ${e}`));
-    } else if (hh === 16 && mm === 15) {
-      // 16:15 final fallback + evening prediction cross-check (hit times, errors, poor methods)
-      void runPostMarketReview().catch(e => warn(`Post-market review final attempt error: ${e}`));
-      void import('./alertLearningDigest').then(m => m.sendEveningCrossCheck()).catch(e => warn(`Evening cross-check error: ${e}`));
-    } else if (hh === 16 && mm === 20) {
-      // 16:20 Long-term study system (weekdays, IST):
-      //   Mon-Thu: daily deep scan of Nifty 500 → top 20 → daily observations
-      //            stored in Supabase (accumulated over the week).
-      //   Fri:     review full week of daily data, LLM deep analysis on top
-      //            3-5, send detailed email with long-term recommendations.
-      const dayOfWeek = now.getDay(); // 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat
-      if (dayOfWeek >= 1 && dayOfWeek <= 5) {
-        void runLongTermStockPicker().catch(e => warn(`Long-term picker error: ${e}`));
-      }
-    } else if (hh === 16 && mm === 25) {
-      // 16:25 fallback: retry long-term study if 16:20 failed (weekdays only)
-      const dayOfWeek = now.getDay();
-      if (dayOfWeek >= 1 && dayOfWeek <= 5) {
-        void runLongTermStockPicker().catch(e => warn(`Long-term picker retry error: ${e}`));
-      }
+    }
+
+    // 16:15-16:35 — Prediction cross-check + AI calibration
+    // (replaces the legacy evening cross-check to avoid duplicate EOD messages)
+    if (mins >= 16 * 60 + 15 && mins <= 16 * 60 + 35) {
+      void sendEveningPredictionCrossCheck().catch(e => warn(`Day-cycle cross-check error: ${e}`));
+    }
+
+    // 16:18-16:40 — Post-close prediction list for tomorrow (visible even if
+    // the local runner shuts down before the 21:30 late-night refresh)
+    if (mins >= 16 * 60 + 18 && mins <= 16 * 60 + 40) {
+      void sendDayStartBriefing('POST_CLOSE').catch(e => warn(`Post-close briefing error: ${e}`));
+    }
+
+    // 16:20-16:30 — Long-term study system (weekdays only)
+    qaOnce('long-term', mins, 16 * 60 + 20, 16 * 60 + 30, () => {
+      const dow = now.getDay();
+      if (dow >= 1 && dow <= 5) void runLongTermStockPicker().catch(e => warn(`Long-term picker error: ${e}`));
+    });
+
+    // 21:30-21:55 — Late-night breakout / next-session prediction refresh
+    if (mins >= 21 * 60 + 30 && mins <= 21 * 60 + 55) {
+      void sendDayStartBriefing('OVERNIGHT').catch(e => warn(`Overnight briefing error: ${e}`));
     }
   }, 60000);
 
@@ -1047,6 +1074,16 @@ export async function startBackgroundEngine(): Promise<void> {
       warn(`Post-market catch-up error: ${e}`);
     }
   }, 20000);
+
+  // Startup catch-up for the QUANTUM ALPHA V2 day-cycle briefings.
+  setTimeout(() => {
+    const now = new Date();
+    const [hh, mm] = now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour12: false }).split(':').map(Number);
+    const mins = hh * 60 + mm;
+    if (mins >= 21 * 60 + 30) void sendDayStartBriefing('OVERNIGHT').catch(e => warn(`Overnight catch-up error: ${e}`));
+    else if (mins >= 8 * 60 && mins < 9 * 60) void sendDayStartBriefing('MORNING').catch(e => warn(`Day start catch-up error: ${e}`));
+    if (mins >= 16 * 60 + 15) void sendEveningPredictionCrossCheck().catch(e => warn(`Cross-check catch-up error: ${e}`));
+  }, 15000);
 
   // Startup catch-up for the daily summary email: if the server boots at or
   // after 16:10 IST on a weekday, send it once. runDailySummary is idempotent

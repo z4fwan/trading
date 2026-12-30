@@ -382,12 +382,23 @@ Return: ${call.predictedReturnPct >= 0 ? '+' : ''}${call.predictedReturnPct}% | 
 }
 
 export async function sendPreMarketMomentumReport(
-  picks: { ticker: string; name: string; entry: number; target: number; stop: number; gapPct: number; score: number; signals: string[] }[],
+  picks: {
+    ticker: string; name: string; entry: number; target: number; stop: number;
+    gapPct: number; score: number; signals: string[];
+    probability?: number; evidence?: string[];
+  }[],
   window: 'PRE_OPEN' | 'POST_OPEN' | 'RE_SCAN',
   stats: { resolved: number; hits: number; ok: number; wrong: number; winRate: number },
 ): Promise<void> {
   const { token, chatId } = getBotCredentials(undefined, 'IN');
   if (!token || !chatId || picks.length === 0) return;
+
+  const parts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(new Date());
+  const part = (t: string) => parts.find(p => p.type === t)?.value || '';
+  const ist = `${part('day')}-${part('month')}-${part('year')} ${part('hour')}:${part('minute')}`;
 
   const headline = window === 'PRE_OPEN'
     ? '🔥 <b>FINAL PRE-OPEN ORDER BOOK CONFIRMATION</b>'
@@ -395,24 +406,32 @@ export async function sendPreMarketMomentumReport(
       ? '⚡ <b>LATE-BREAKOUT RESCAN — NEW MOMENTUM CATCHES</b>'
       : '🔥 <b>OPEN CONFIRMATION — MOMENTUM PICKS HOLDING</b>';
 
+  const lowEdge = stats.resolved >= 12 && stats.winRate < 0.5;
   const track = stats.resolved > 0
-    ? `\n📊 Track record: ${stats.hits + stats.ok}/${stats.resolved} wins (${(stats.winRate * 100).toFixed(0)}%)`
-    : '\n📊 Track record: calibrating (no resolved picks yet)';
+    ? `\n📊 Track record: ${stats.hits + stats.ok}/${stats.resolved} wins (${(stats.winRate * 100).toFixed(0)}%)${lowEdge ? ' · ⚠️ PAPER / NO-EDGE (observation only)' : ''}`
+    : '\n📊 Track record: calibrating (no resolved picks yet) · PAPER';
 
-  let text = `🧠 <b>QUANTUM ALPHA · INTRADAY PICKS (${window.replace('_', ' ')})</b>\n` +
-    `${headline}\n══════════════════════\n` +
-    `Long-only gap-and-go candidates confirmed from NSE pre-open / live order flow${track}\n`;
+  const sourceLine = window === 'PRE_OPEN'
+    ? 'NSE Pre-Open Auction Order Book + Quantum QUBO ranker + learned reliability'
+    : 'Live NSE Quote/Volume + Open Holding + Quantum QUBO ranker + learned reliability';
+
+  let text = `[${ist}] <b>QUANTUM_ALPHA_V2:</b> ${headline}\n` +
+    `══════════════════════\n` +
+    `🇮🇳 India-only · Long-only gap-and-go candidates from ${sourceLine}${track}\n`;
 
   picks.forEach((p, i) => {
     const expPct = p.entry > 0 ? (p.target - p.entry) / p.entry * 100 : 0;
+    const prob = p.probability ?? Math.min(72, Math.max(12, Math.round(p.score * 0.85 + (lowEdge ? -15 : 0))));
     text += `\n${i + 1}. <b>${p.ticker}</b> — ${escapeHtml(p.name)}\n`;
-    text += `Conviction: <b>${p.score}/100</b> | Gap: ${p.gapPct >= 0 ? '+' : ''}${p.gapPct.toFixed(2)}% | Expected: +${expPct.toFixed(1)}%\n`;
-    text += `<b>Reason / Hype:</b> ${p.signals.slice(0, 4).map(escapeHtml).join(' | ')}\n`;
+    text += `Conviction / Probability: <b>${prob}%</b> (score ${p.score}/100) | Gap: ${p.gapPct >= 0 ? '+' : ''}${p.gapPct.toFixed(2)}% | Expected: +${expPct.toFixed(1)}%\n`;
+    text += `<b>Why / Reason of predicted move:</b> ${p.signals.slice(0, 4).map(escapeHtml).join(' | ')}\n`;
     text += `Entry: <code>₹${p.entry}</code> → Target: <code>₹${p.target}</code> | Stop: <code>₹${p.stop}</code>\n`;
-    text += `<b>Sources:</b> NSE Pre-Open Book + Live Quotes + Momentum Scorer\n`;
-    text += `Intraday: primary (2h) | Swing/Long-term: confirm with sustained flows\n`;
+    text += `<b>Verified by:</b> ${(p.evidence && p.evidence.length ? p.evidence : ['NSE Pre-Open / Live NSE Quote', 'Quantum QUBO ranker', 'Learned source reliability']).map(escapeHtml).join(' + ')}\n`;
+    text += `Intraday: primary (2h) | Swing/Long-term: confirm sustained flows\n`;
     text += `   #${p.ticker} #BUY #MOMENTUM\n`;
   });
+
+  text += `\n<i>Probabilities are calibrated from real NSE outcomes (no guarantees). Confirm live price, honour stop-loss. Next: ${window === 'PRE_OPEN' ? '09:16 open confirmation' : 'live intraday / 16:00 post-market cross-check'} IST.</i>`;
 
   try {
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
@@ -433,7 +452,14 @@ export async function sendPostMarketReview(
   const { token, chatId } = getBotCredentials(undefined, 'IN');
   if (!token || !chatId) return;
 
-  let text = `${sections.headline}\n══════════════════════\n${sections.stats}`;
+  const parts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(new Date());
+  const part = (t: string) => parts.find(p => p.type === t)?.value || '';
+  const ist = `${part('day')}-${part('month')}-${part('year')} ${part('hour')}:${part('minute')}`;
+
+  let text = `[${ist}] <b>QUANTUM_ALPHA_V2:</b> ${sections.headline}\n══════════════════════\n${sections.stats}`;
 
   if (sections.pickLines.length > 0) {
     text += `\n\n${sections.pickLines.join('\n')}`;

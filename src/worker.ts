@@ -13,6 +13,7 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 startBackgroundEngine();
 
+import { sendDayStartBriefing, sendEveningPredictionCrossCheck } from './lib/quantumDayCycle';
 import { runAutoIntradayScan } from './lib/autoIntradayScanner';
 import { getIntradayCalls, getIntradayPlan } from './lib/intradayStore';
 import { markIntradayCalls } from './lib/engineState';
@@ -45,6 +46,18 @@ process.on('message', async (msg: any) => {
       pushPreMarketPayload(true);
     } catch (e) {
       console.error('[Worker] Force premarket failed:', e);
+    }
+  } else if (msg && msg.type === 'FORCE_DAY_CYCLE') {
+    try {
+      const kind = String(msg.kind || 'MORNING');
+      const ok = kind === 'CROSS_CHECK'
+        ? await sendEveningPredictionCrossCheck(true, true)
+        : await sendDayStartBriefing(
+            kind === 'OVERNIGHT' || kind === 'POST_CLOSE' ? kind : 'MORNING', true, true,
+          );
+      console.log(`[Worker] Day-cycle preview ${kind}: ${ok ? 'sent' : 'FAILED'}`);
+    } catch (e) {
+      console.error('[Worker] Force day-cycle failed:', e);
     }
   }
 });

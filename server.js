@@ -149,6 +149,20 @@ app.prepare().then(() => {
         return res.end(JSON.stringify({ success: false, message: 'Engine worker not running' }));
       }
       
+      // Day-cycle format preview must run in the worker process where the live
+      // engine state, quote cache and per-day Telegram guards actually live.
+      if (parsedUrl.pathname === '/api/day-cycle/trigger') {
+        if (global.__worker) {
+          global.__worker.send({ type: 'FORCE_DAY_CYCLE', kind: parsedUrl.query.kind });
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          return res.end(JSON.stringify({ success: true, message: 'Day-cycle preview dispatched via IPC' }));
+        }
+        res.statusCode = 503;
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ success: false, message: 'Engine worker not running' }));
+      }
+
       await handle(req, res, parsedUrl);
     } catch (err) {
       console.error('Error occurred handling', req.url, err);

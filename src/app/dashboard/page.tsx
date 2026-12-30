@@ -21,6 +21,7 @@ import { getSessionRole } from '@/lib/sessionManager';
 import PanelErrorBoundary from '@/components/PanelErrorBoundary';
 import SmoothPrice from '@/components/SmoothPrice';
 import TraderEdgePanel from '@/components/TraderEdgePanel';
+import DayCyclePanel from '@/components/DayCyclePanel';
 import AccuracySnapshot from '@/components/AccuracySnapshot';
 import AccessControlPanel from '@/components/AccessControlPanel';
 
@@ -215,6 +216,10 @@ function WorkspaceView() {
           </div>
 
           <MacroEconomicTracker />
+
+          <PanelErrorBoundary title="Telegram day cycle failed to load">
+            <DayCyclePanel />
+          </PanelErrorBoundary>
 
           <div className="grid grid-cols-1 gap-5 lg:gap-6 items-start">
             <div className="min-w-0">

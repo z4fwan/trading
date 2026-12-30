@@ -38,7 +38,9 @@ export async function sendTelegramForHighImpact(items: ClassifiedNewsItem[]): Pr
 
   // Strict quality gate + bounded burst size: news feeds can dump 200+ items at
   // once; only genuinely high-impact, India-mapped events reach Telegram.
-  const MAX_PER_CYCLE = 4;
+  // Off-hours: at most 1 WATCH alert per news cycle so the day-cycle
+  // prediction / learning briefings are never buried in headline noise.
+  const MAX_PER_CYCLE = marketActionable ? 4 : 1;
   const candidates = items
     .map(item => {
       const vi = (item as any).v5_intelligence;
@@ -109,7 +111,8 @@ export async function sendTelegramForHighImpact(items: ClassifiedNewsItem[]): Pr
     if (direction === 'NEUTRAL') continue;
     const storyKey = `${tickers[0]}|${eventType}|${direction}`;
     const lastStory = recentTickerEvents.get(storyKey) || 0;
-    if (Date.now() - lastStory < BURST_DEDUPE_MS) continue;
+    const cooldown = marketActionable ? BURST_DEDUPE_MS : BURST_DEDUPE_MS * 2;
+    if (Date.now() - lastStory < cooldown) continue;
     if (await hasRecentAlert(tickers[0], eventType, direction, item.headline)) continue;
     const isPaper = /Paper Call|Paper Analyst/i.test(item.source || '');
     const method = sources.length >= 2
@@ -147,32 +150,44 @@ export function resetNotifiedHashes(): void {
   notifiedTelegramHashes.clear();
 }
 
-/** Generic HTML Telegram send (used by reports/digests). Returns true if sent. */
+/** Generic HTML Telegram send (used by reports/digests). Returns true only on Telegram `ok: true`. */
 export async function sendTelegramMessage(text: string): Promise<boolean> {
-  if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) return false;
-  try {
-    const body = JSON.stringify({
-      chat_id: process.env.TELEGRAM_CHAT_ID,
-      text,
-      parse_mode: 'HTML',
-    });
-    const { request } = await import('https');
-    await new Promise<void>((resolve, reject) => {
-      const u = new URL(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`);
-      const req = request({
-        hostname: u.hostname, path: u.pathname + u.search,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-        timeout: 10000, family: 4,
-      }, (res: any) => { res.on('data', () => {}); res.on('end', () => resolve()); });
-      req.on('error', reject);
-      req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-      req.write(body);
-      req.end();
-    });
-    return true;
-  } catch (e) {
-    console.warn('[Telegram] message send failed:', e);
-    return false;
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return false;
+  const body = JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' });
+  const { request } = await import('https');
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const result = await new Promise<{ status: number; ok: boolean }>((resolve, reject) => {
+        const u = new URL(`https://api.telegram.org/bot${token}/sendMessage`);
+        const req = request({
+          hostname: u.hostname, path: u.pathname + u.search,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+          timeout: 15000, family: 4,
+        }, (res: any) => {
+          let data = '';
+          res.on('data', (chunk: any) => { data += chunk; });
+          res.on('end', () => {
+            let ok = false;
+            try { ok = JSON.parse(data)?.ok === true; } catch { /* ignore */ }
+            resolve({ status: res.statusCode || 0, ok });
+          });
+        });
+        req.on('error', reject);
+        req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+        req.write(body);
+        req.end();
+      });
+      if (result.ok) return true;
+      console.warn(`[Telegram] message send rejected (HTTP ${result.status})`);
+      if (result.status >= 400 && result.status < 500 && result.status !== 429) return false;
+    } catch (e) {
+      console.warn('[Telegram] message send failed:', e);
+    }
+    if (attempt < 2) await new Promise(r => setTimeout(r, 1200));
   }
+  return false;
 }

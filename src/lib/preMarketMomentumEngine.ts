@@ -36,6 +36,8 @@ export interface MomentumPick {
   gapPct: number;
   score: number;
   signals: string[];
+  /** Calibrated probability (honest, capped) — filled when learned stats exist. */
+  probability?: number;
 }
 
 export interface MomentumPrediction extends MomentumPick {
@@ -385,12 +387,12 @@ export async function runPreMarketMomentumScan(window: MomentumWindow, opts?: { 
 
   const stats = getPreMarketStats();
 
-  // Accuracy gate: if enough picks have been resolved and the strategy is
-  // worse than a coin flip, hold the report back instead of spamming.
+  // Never silently suppress a scheduled report: when the measured win rate is
+  // below the edge gate, the report still goes out clearly marked
+  // PAPER / NO-EDGE so the user sees every prediction and its real track record.
   const gateActive = stats.resolved >= GATE_MIN_RESOLVED && stats.winRate < GATE_MIN_WIN_RATE;
   if (gateActive) {
-    console.log(`[PreMarketMomentum] Suppressed report — win rate ${(stats.winRate * 100).toFixed(0)}% (${stats.hits + stats.ok}/${stats.resolved}) below gate. ${picks.length} picks held back.`);
-    return [];
+    console.log(`[PreMarketMomentum] ${window}: win rate ${(stats.winRate * 100).toFixed(0)}% below edge gate — reporting as PAPER / NO-EDGE (not suppressed).`);
   }
 
   if (opts?.silent) {
@@ -414,6 +416,7 @@ export async function runPreMarketMomentumScan(window: MomentumWindow, opts?: { 
       const src = `MOMENTUM_${window}`;
       const expPct = pick.entry > 0 ? Math.abs(pick.target - pick.entry) / pick.entry * 100 : 1.5;
       const cal = await calibrateConfidence(pick.score, src, 'INTRADAY', 55, `${src}|GAP_AND_GO`);
+      pick.probability = Math.min(72, Math.max(12, Math.round(cal.confidence)));
       await recordAlert({
         tickers: [pick.ticker], primaryTicker: pick.ticker, source: src,
         sources: [{ name: 'NSE Pre-Open Book', verificationScore: 80 }, { name: 'Live Quote/Volume', verificationScore: 75 }],
