@@ -2,7 +2,7 @@ import { fetchQuotesFromYahoo, getLivePrice, getAllCachedQuotes } from './quoteF
 import { isRenderBandwidthSaver } from './renderBandwidth';
 import { runAlphaDiscoveryCycle } from './alphaSourceDiscovery';
 import { getServiceClient } from './supabase';
-import { tickerToYahoo, getTickerName, INDIAN_EQUITY_TICKERS } from './marketConfig';
+import { tickerToYahoo, getTickerName, INDIAN_EQUITY_TICKERS, isIndianTicker } from './marketConfig';
 import { getFullUniverse } from './dynamicUniverse';
 import { type OHLC } from './technicalAnalysis';
 import { runQuantStrategies } from './quantStrategies';
@@ -382,6 +382,103 @@ async function rateLimitedHistory(ticker: string): Promise<OHLC[] | null> {
   return candles && candles.length > 0 ? candles : null;
 }
 
+let lastSpotGrowthAlert = 0;
+const spotGrowthSeen = new Map<string, number>();
+
+async function runSpotGrowthScan(): Promise<void> {
+  if (shuttingDown) return;
+  const nse = getExchangeStatus('NSE');
+  if (!nse.open) return;
+  const now = Date.now();
+  if (now - lastSpotGrowthAlert < 5 * 60 * 1000) return;
+
+  const quotes = getAllCachedQuotes();
+  const movers = Object.entries(quotes)
+    .map(([sym, q]) => {
+      const ticker = sym.replace(/\.NS$|\.BO$/i, '').toUpperCase();
+      const price = q?.price || 0;
+      const changePercent = q?.changePercent ?? 0;
+      const volume = q?.volume ?? 0;
+      const prevClose = q?.prevClose ?? 0;
+      const high = q?.high ?? 0;
+      const low = q?.low ?? 0;
+      const open = q?.open ?? 0;
+      const rangePos = high > low ? ((price - low) / (high - low)) * 100 : 0;
+      const volScore = volume >= 500000 ? 2 : volume >= 100000 ? 1 : 0;
+      const momentumScore = changePercent + (rangePos >= 70 ? 0.6 : 0) + volScore;
+      return { ticker, sym, q, price, changePercent, volume, prevClose, high, low, open, rangePos, momentumScore };
+    })
+    .filter(m =>
+      isIndianTicker(m.ticker) &&
+      m.price >= 20 &&
+      m.price <= 50000 &&
+      m.changePercent >= 1.2 &&
+      m.volume >= 50000 &&
+      !m.q?.frozen &&
+      m.rangePos >= 55
+    )
+    .sort((a, b) => b.momentumScore - a.momentumScore);
+
+  const picks: typeof movers = [];
+  for (const m of movers) {
+    const last = spotGrowthSeen.get(m.ticker) || 0;
+    if (now - last < 20 * 60 * 1000) continue; // per-ticker cooldown
+    picks.push(m);
+    if (picks.length >= 5) break;
+  }
+  if (picks.length === 0) return;
+
+  lastSpotGrowthAlert = now;
+  const ist = new Date(now).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  let text = `⚡ <b>LIVE SPOT GROWTH / MOMENTUM (NSE)</b> — ${ist} IST\n`;
+  text += `Real-time movers from live NSE quotes (not advice). Buy only on confirmation + risk control.\n`;
+
+  for (let i = 0; i < picks.length; i++) {
+    const p = picks[i];
+    spotGrowthSeen.set(p.ticker, now);
+    const entry = p.price;
+    const target = +(entry * 1.012).toFixed(2); // conservative intraday target
+    const stop = +(entry * 0.994).toFixed(2);
+    const gap = p.open && p.prevClose ? ((p.open - p.prevClose) / p.prevClose) * 100 : null;
+    const reasonParts = [
+      `+${p.changePercent.toFixed(2)}% live`,
+      p.volume ? `vol ${p.volume.toLocaleString('en-IN')}` : '',
+      p.rangePos ? `near ${p.rangePos.toFixed(0)}% of day range` : '',
+      gap != null ? `gap ${gap >= 0 ? '+' : ''}${gap.toFixed(2)}%` : '',
+    ].filter(Boolean);
+    text += `\n${i + 1}. <b>${p.ticker}</b> ₹${entry.toFixed(2)} (${p.changePercent >= 0 ? '+' : ''}${p.changePercent.toFixed(2)}%)\n`;
+    text += `   Why: ${reasonParts.join(' | ')}\n`;
+    text += `   Plan: Entry ₹${entry.toFixed(2)} → Target ₹${target.toFixed(2)} | Stop ₹${stop.toFixed(2)}\n`;
+    text += `   #${p.ticker} #MOMENTUM #INTRADAY`;
+
+    // Record for learning (live price only; resolved later by alert intelligence).
+    try {
+      const { calibrateConfidence, recordAlert } = await import('./alertIntelligence');
+      const rawConf = Math.min(78, 48 + p.changePercent * 4 + (p.volume >= 500000 ? 8 : p.volume >= 100000 ? 4 : 0));
+      const cal = await calibrateConfidence(rawConf, 'SPOT_GROWTH', 'INTRADAY', 60, 'SPOT_GROWTH|LIVE_MOMENTUM');
+      await recordAlert({
+        tickers: [p.ticker], primaryTicker: p.ticker, source: 'SPOT_GROWTH',
+        sources: [{ name: 'Live NSE Quote/Volume', verificationScore: 80 }],
+        eventType: 'LIVE_MOMENTUM', horizon: 'INTRADAY', direction: 'BULLISH',
+        entryPrice: entry, expectedMovePct: 1.2,
+        confidence: cal.confidence, rawConfidence: rawConf,
+        hypeScore: 60, verificationScore: 80,
+        reasons: reasonParts,
+        risks: ['Momentum can fade; use stop-loss', 'Avoid late chase after extended spike'],
+        mode: 'ACTIONABLE', horizonMinutes: 90,
+      });
+    } catch { /* optional */ }
+  }
+
+  text += `\n\n<i>Evidence: live quote cache (NSE). Outcomes are tracked for learning; no guaranteed returns.</i>`;
+  try {
+    await sendTelegramMessage(text);
+    log(`Spot growth alert sent: ${picks.map(p => p.ticker).join(', ')}`);
+  } catch (e) {
+    warn(`Spot growth alert failed: ${e}`);
+  }
+}
+
 async function runQuoteCycle(): Promise<void> {
   if (shuttingDown) return;
   try {
@@ -391,6 +488,7 @@ async function runQuoteCycle(): Promise<void> {
     // Realtime watchdog: react to price/volume anomalies on EVERY tick — no
     // waiting for the slow ML cycle. Fire-and-forget so quotes never stall.
     void evaluateRealtimeMarket().catch(() => {});
+    void runSpotGrowthScan().catch(() => {});
     // Track exact first-hit / stop times for recorded detailed alerts.
     void import('./alertIntelligence').then(m =>
       m.trackAlertPrices(t => getLivePrice(t)).then(r => {
